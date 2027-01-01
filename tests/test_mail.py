@@ -33,7 +33,7 @@ class Store(Keychain):
 
 class Demo(unittest.TestCase):
     def setUp(self):
-        home = tempfile.TemporaryDirectory(dir="/private/tmp")
+        home = tempfile.TemporaryDirectory(dir="/tmp")
         self.addCleanup(home.cleanup)
         self.store = Store(Path(home.name) / ".blood-bridge")
         self.now = 100

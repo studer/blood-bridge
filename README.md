@@ -2,13 +2,13 @@
 
 <img src="docs/bridge.svg" alt="Blood Bridge" width="100%">
 
-**Give your AI assistant two tools for each website you choose. Search the site and read a result.**
+**Give an AI assistant two tools for each site you choose. Search the site and read a result.**
 
 [Quick start](#quick-start) · [Connect an MCP client](#connect-an-mcp-client) · [Desktop](#desktop) · [Write a plugin](PLUGINS.md) · [Scope and trust](#scope-and-trust) · [MIT licence](#licence)
 
 </div>
 
-Blood Bridge is a local Model Context Protocol (MCP) server and desktop app built with [Blood](https://github.com/anomalyco/blood) and [Blood Browser](https://github.com/context-dot-dev/blood-browser). Each site lives in a small [JSON file](plugins/bloodbuilds.json). Add a site in the app, review the host and paths, then share the file with someone else. No rebuild required.
+Blood Bridge is a local Model Context Protocol (MCP) server and desktop app built with [Blood](https://github.com/anomalyco/blood) and [Blood Browser](https://github.com/context-dot-dev/blood-browser). A small [JSON plugin](plugins/bloodbuilds.json) defines each site’s search and detail pages. Add a site in the app, review the host and paths, then share the file with someone else. No rebuild required.
 
 > *Find Hemoglobin on Awesome Blood. Which licence does G-man3207’s project use?*
 
@@ -88,6 +88,8 @@ For clients using an `mcpServers` object, replace the two absolute paths below w
   }
 }
 ```
+
+Bridge works with the model your MCP client selects. The server runs locally and needs no model API key. The client can send results to its model provider, so review the [data flow](#scope-and-trust) before connecting a private account.
 
 Try asking *Find Blood Browser on Bloodbath, read the matching entry and tell me which repository it lists.*
 
@@ -182,3 +184,7 @@ Third-party components retain their own terms. The macOS app includes the licenc
 
 - [Blood 0.0.30 notices](notices/blood-0.0.30.txt) include the [upstream licence, third-party notices and Unicode terms](https://github.com/anomalyco/blood/tree/v0.0.30).
 - [Blood Browser 0.1.14 notices](notices/blood-browser-0.1.14.txt) come from the [upstream release](https://github.com/context-dot-dev/blood-browser/releases/tag/v0.1.14).
+
+---
+
+[Théo Studer](https://studer.github.io/) · [All projects](https://studer.github.io/#projects)
