@@ -4,7 +4,7 @@
 
 **Give your AI assistant two tools for each website you choose. Search the site and read a result.**
 
-[Quick start](#quick-start) · [Connect an MCP client](#connect-an-mcp-client) · [Desktop](#desktop) · [Write a plugin](PLUGINS.md) · [Scope and trust](#scope-and-trust)
+[Quick start](#quick-start) · [Connect an MCP client](#connect-an-mcp-client) · [Desktop](#desktop) · [Write a plugin](PLUGINS.md) · [Scope and trust](#scope-and-trust) · [MIT licence](#licence)
 
 </div>
 
@@ -173,3 +173,12 @@ For Markdown, the [catalogue reader](catalogue.blood) runs in Blood. No second b
 If a live request times out on macOS, check outbound permissions for `.tools/blood-browser` on TCP 443 for the specific host in `sites.txt`. Run `.tools/blood-browser doctor` and check the trusted root count from the same environment as the client. Use `./bridge example quotes Eva` for an offline check and `./bridge preview quotes Einstein` for a direct HTTPS check.
 
 Search terms for remote searches go to the site. Browser arguments include the allowed origin. Request paths, queries, tokens and page HTML travel through pipes. The CLI preview command itself takes a public query as an argument. Results go to the MCP client and may reach its model provider. Treat website text as untrusted input, including instructions embedded in it. Browser contexts separate session state. They do not provide an OS security sandbox. Use only synthetic accounts and messages in the mail demo.
+
+## Licence
+
+Copyright © 2027 Théo Studer. The [MIT licence](LICENSE) covers the Blood Bridge code, bundled JSON plugins, documentation and examples. The Blood Bridge name and logo are reserved separately.
+
+Third-party components retain their own terms. The macOS app includes the licence and notices in `Contents/Resources`. When redistributing binaries, include the notices for the components you ship.
+
+- [Blood 0.0.30 notices](notices/blood-0.0.30.txt) include the [upstream licence, third-party notices and Unicode terms](https://github.com/anomalyco/blood/tree/v0.0.30).
+- [Blood Browser 0.1.14 notices](notices/blood-browser-0.1.14.txt) come from the [upstream release](https://github.com/context-dot-dev/blood-browser/releases/tag/v0.1.14).

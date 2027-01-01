@@ -7,9 +7,10 @@ app: build browser
 	set -eu; stage=$$(mktemp -d); \
 	trap 'rm -rf "$$stage"' EXIT; \
 	app="$$stage/Blood Bridge.app"; res="$$app/Contents/Resources"; \
-	mkdir -p "$$app/Contents/MacOS" "$$res/.tools" "$$res/plugins"; \
+	mkdir -p "$$app/Contents/MacOS" "$$res/.tools" "$$res/plugins" "$$res/notices"; \
 	cp Info.plist "$$app/Contents/"; cp bridge "$$app/Contents/MacOS/Blood Bridge"; \
 	cp Bridge.icns sites.txt fetch.js "$$res/"; cp plugins/*.json "$$res/plugins/"; \
+	cp LICENSE "$$res/"; cp notices/*.txt "$$res/notices/"; \
 	cp .tools/blood-browser "$$res/.tools/"; \
 	codesign --force --sign - "$$app"; codesign --verify --strict "$$app"; \
 	if test -e "Blood Bridge.app"; then \
