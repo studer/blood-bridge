@@ -1,0 +1,6 @@
+[
+  {"name":"Guide","href":"/guides/editor/","description":"Editor guide"},
+  {"name":"External","href":"https://example.org/written-in-blood/editor/","description":"Editor"},
+  {"name":"Lantern","href":"/written-in-blood/Studio/lantern/","repo":"Studio/lantern","description":"A tiny editor.","stars":17},
+  {"name":"Lantern","href":"/written-in-blood/other/lantern/","repo":"other/lantern","description":"A game."}
+]

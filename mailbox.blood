@@ -1,0 +1,97 @@
+namespace bridge
+
+fn consent_required() -> Problem {
+    Problem { message: "Runbox access is closed. Sign in and approve this client in the local Blood Bridge viewer." }
+}
+
+fn new_id() -> str needs { std.sys.Random } fails { Problem } {
+    let bytes = std.sys.Random.bytes(12) catch { _ => fail Problem { message: "Cannot create a session identifier" } }
+    std.enc.hex_str(bytes.view_of())
+}
+
+// Only the dedicated command can grant browser access. Never accept a plugin-supplied login URL.
+fn mailbox_plugin(root: str) -> Plugin needs { std.sys.Fs } fails { Problem } {
+    let p = load_plugin("$root/authenticated", "runbox.json", "\nrunbox runbox.com\n", true)?
+    if p.search.path != "/mail" || p.search.parameter != "" || p.detail.prefix != MESSAGE_PATH || p.detail.trailing_slash ||
+        p.signed_in == "" || p.mailbox == "" {
+        fail Problem { message: "Expected a read-only Runbox 6 plugin" }
+    }
+    p
+}
+
+fn Site.begin_login(mut site: Site, config: Config) needs { std.sys.Clock, std.sys.Process } fails { Problem } {
+    site.reset()
+    errdefer site.reset()
+    site.open(config, "https://runbox.com")?
+    let _ = command(mut site.contexts[0], "Emulation.setDeviceMetricsOverride",
+        r#"{"width":960,"height":540,"deviceScaleFactor":1,"mobile":false}"#)?
+    let _ = command(mut site.contexts[0], "Page.navigate", r#"{"url":"https://runbox.com/mail"}"#)?
+}
+
+// Shared by the viewer and detached HTML extractor. Return only a fixed state.
+const MAIL_STATE: str = r#"
+((doc, auth, inbox, live) => {
+  const docs = [doc]
+  if (live) {
+    if (location.origin !== 'https://runbox.com') return 'origin'
+    if (!/^\/mail(?:\/|$)/.test(location.pathname)) return 'route'
+    for (const frame of doc.querySelectorAll('frame,iframe')) {
+      const child = frame.contentDocument
+      if (child && child.location.origin === location.origin &&
+          /^\/mail(?:\/|$)/.test(child.location.pathname)) docs.push(child)
+    }
+  }
+  const has = css => docs.some(d => d.querySelector(css))
+  if (has('input[type=password],input[autocomplete=one-time-code],input[name=otp],input[name=totp]')) return 'challenge'
+  const labels = new Set()
+  const known = /^(webmail|manager|contacts|files|account|log\s*out|compose|drafts|inbox|sent)$/i
+  for (const d of docs) {
+    for (const el of d.querySelectorAll('a,button,span,td,div,li,[role=button],[role=menuitem],img[alt]')) {
+      if (el.childElementCount > 3) continue
+      const label = (el.getAttribute('alt') || el.textContent || '').trim()
+      if (known.test(label)) labels.add(label.toLowerCase().replace(/\s/g,''))
+    }
+  }
+  const menu = ['webmail','manager','contacts','files','account'].every(label => labels.has(label))
+  if (!has(auth.signed_in) && !menu && !labels.has('logout')) return 'account'
+  if (inbox && !has(auth.mailbox) && !labels.has('compose') &&
+      !(labels.has('inbox') && labels.has('drafts') && labels.has('sent'))) return 'inbox'
+  return 'ready'
+})
+"#
+
+fn Site.login_state(mut site: Site) -> str needs { std.sys.Clock } fails { Problem } {
+    let auth = std.json.encode(site.plugin)
+    site.contexts[0].evaluate("$MAIL_STATE(document,$auth,true,true)")?
+}
+
+fn Site.signed_in(mut site: Site) -> bool needs { std.sys.Clock } fails { Problem } {
+    site.login_state()? == "ready"
+}
+
+fn Site.approve(mut site: Site) needs { std.sys.Process, std.sys.Clock, std.sys.Random } fails { Problem } {
+    errdefer site.reset()
+    if site.contexts.is_empty_linear() || !site.signed_in()? { fail consent_required() }
+    // Retain only the isolated browser profile. Never run Bridge's read scripts in the website's JS world.
+    site.contexts[0].fresh_tab("https://runbox.com")?
+    site.approval = new_id()?
+}
+
+const MESSAGE_PATH: str = "/mail/read?message="
+
+fn valid_message(url: str) -> bool {
+    let prefix = "https://runbox.com$MESSAGE_PATH"
+    if !url.starts_with(prefix) || url.len() <= prefix.len() || url.len() > prefix.len() + 20 { return false }
+    valid_chars(url[prefix.len()..], "0123456789")
+}
+
+test "Runbox message links cannot perform actions" {
+    assert valid_message("https://runbox.com/mail/read?message=42")
+    assert !valid_message("https://runbox.com/mail/read?message=")
+    assert !valid_message("https://runbox.com/mail/read?message=4&delete=1")
+    assert !valid_message("https://runbox.com/mail/read?message=4%26move=1")
+    assert !valid_message("https://runbox.com/mail/read?message=4&message=5")
+    assert !valid_message("https://runbox.com/mail/read?message=4#fragment")
+    assert !valid_message("https://runbox.com/mail/read?mid=4")
+    assert !valid_message("https://other.example/mail/read?message=42")
+}

@@ -1,0 +1,150 @@
+namespace bridge
+
+// A browser per active site keeps the origin allowlist local to that site.
+// Only Bridge can reach the DevTools pipe. No port or persistent profile.
+struct Context {
+    child: std.sys.IoChild
+    pending: std.bytes.Bytes
+    session: str = ""
+    profile: str = ""
+    tab: str = ""
+    serial: u64 = 0
+}
+
+fn Context.close(move ctx: Context) needs { std.sys.Process } {
+    let Context { child, .. } = move ctx
+    child.close_stdin()
+    let _ = child.wait_within(300_000_000) ?? .None
+    child.abort()
+}
+
+priv fn protocol_error() -> Problem {
+    Problem { message: "Browser session failed. Search again to start a new session." }
+}
+
+priv fn field(v: std.json.Value, key: str) -> std.json.Value fails { Problem } {
+    v.get(key) ?? fail protocol_error()
+}
+
+priv fn string_field(v: std.json.Value, key: str) -> str fails { Problem } {
+    let .Some(s) = field(v, key)?.as_str() else { fail protocol_error() }
+    s
+}
+
+// CDP pipe messages are NUL-delimited. A read can split or combine frames.
+priv fn receive(mut ctx: Context, deadline: u64) -> std.json.Value needs { std.sys.Clock } fails { Problem } {
+    let start = 0u64
+    loop {
+        let n = ctx.pending.len()
+        if n > 4_000_000 { fail protocol_error() }
+        let end = std.bytes.find(ctx.pending, start, n, b"\0")
+        if end < n {
+            let .Ok(msg) = try std.json.decode_bytes<std.json.Value>(ctx.pending.view_of()[0..end]) else { fail protocol_error() }
+            ctx.pending.consume(end + 1)
+            return msg
+        }
+        start = n
+        let now = std.sys.Clock.now()
+        if now >= deadline { fail protocol_error() }
+        let read = ctx.child.read_stdout_within(mut ctx.pending, deadline - now) ?? 0
+        if read == 0 { fail protocol_error() }
+    }
+}
+
+priv fn send(mut ctx: Context, method: str, params: str) fails { Problem } {
+    ctx.serial += 1
+    let target = if ctx.session == "" { "" } else { ",\"sessionId\":${std.json.encode(ctx.session)}" }
+    let msg = "{\"id\":${ctx.serial},\"method\":\"$method\",\"params\":$params$target}\0"
+    ctx.child.write_all(msg) catch { _ => fail protocol_error() }
+}
+
+fn command(mut ctx: Context, method: str, params: str) -> std.json.Value
+    needs { std.sys.Clock } fails { Problem } {
+    send(mut ctx, method, params)?
+    let deadline = std.sys.Clock.now() + 15_000_000_000
+    loop {
+        let msg = receive(mut ctx, deadline)?
+        if msg.get_view("id") is .Some(id) && id.as_u64() == .Some(ctx.serial) {
+            return field(msg, "result")?
+        }
+    }
+}
+
+fn Context.close_tab(mut ctx: Context) needs { std.sys.Clock } fails { Problem } {
+    ctx.session = ""
+    if ctx.tab != "" {
+        let _ = command(mut ctx, "Target.closeTarget", "{\"targetId\":${std.json.encode(ctx.tab)}}")?
+        ctx.tab = ""
+    }
+}
+
+fn Context.blank_tab(mut ctx: Context) needs { std.sys.Clock } fails { Problem } {
+    let key = std.json.encode(ctx.profile)
+    let tab = command(mut ctx, "Target.createTarget", "{\"url\":\"about:blank\",\"browserContextId\":$key}")?
+    ctx.tab = string_field(tab, "targetId")?
+    let target = std.json.encode(ctx.tab)
+    let attached = command(mut ctx, "Target.attachToTarget", "{\"targetId\":$target,\"flatten\":true}")?
+    ctx.session = string_field(attached, "sessionId")?
+}
+
+fn Context.fresh_tab(mut ctx: Context, origin: str) needs { std.sys.Clock } fails { Problem } {
+    ctx.close_tab()?
+    ctx.blank_tab()?
+    // Give the trusted fetch script an empty same-origin page without visiting the site.
+    let _ = command(mut ctx, "Fetch.enable", r#"{"patterns":[{"resourceType":"Document"}]}"#)?
+    send(mut ctx, "Page.navigate", "{\"url\":\"$origin/\"}")?
+    let deadline = std.sys.Clock.now() + 5_000_000_000
+    let paused = receive(mut ctx, deadline)?
+    while (paused.get("method") ?? std.json.Value.Null).as_str() != .Some("Fetch.requestPaused") {
+        paused = receive(mut ctx, deadline)?
+    }
+    let request = std.json.encode(string_field(field(paused, "params")?, "requestId")?)
+    let _ = command(mut ctx, "Fetch.fulfillRequest", "{\"requestId\":$request,\"responseCode\":200,\"body\":\"PCFkb2N0eXBlIGh0bWw+\",\"responseHeaders\":[{\"name\":\"Content-Type\",\"value\":\"text/html\"}]}")?
+    let _ = command(mut ctx, "Fetch.disable", "{}")?
+}
+
+fn Context.open(config: Config, origin: Option<str>) -> Context
+    needs { std.sys.Process, std.sys.Clock } fails { Problem } {
+    // The browser expects CDP on descriptors 3 and 4. All arguments are positional.
+    let cmd = std.sys.command("/bin/sh")
+    cmd.args = ["-c", r#"exec "$@" 3<&0 4>&1 </dev/null >/dev/null"#, "bridge",
+        "${config.root}/.tools/blood-browser", "--remote-debugging-pipe", "--no-first-page",
+        "--process-per-page", "--user-agent=BloodBridge/0.7"]
+    if origin is .Some(url) {
+        cmd.args.push("--allow-origin=$url")
+    } else {
+        // An extractor never navigates or receives the site's profile.
+        cmd.args.push("--allow-origin=https://extract.invalid")
+        cmd.args.push("--block-hosts=extract.invalid")
+        cmd.args.push("--no-js")
+        cmd.args.push("--block=image,font,style,script,media")
+        cmd.args.push("--block-private-networks")
+    }
+    // In 0.1.14 token mode denies local files and private networks even in pipe mode.
+    cmd.env = if origin is .None || config.grant_socket == "" {
+        .Some(["PATH=/usr/bin:/bin", "BLOOD_BROWSER_TOKEN=pipe-only"])
+    } else {
+        .Some(["PATH=/usr/bin:/bin"])
+    }
+    if config.interactive {
+        cmd.args.push("--viewport=960x540")
+    }
+    let options = std.sys.SpawnOptions.piped()
+    options.stderr = .Null
+    let .Ok(child) = move (try std.sys.spawn_io(cmd, options)) else { fail protocol_error() }
+    let ctx = Context { child: move child, pending: std.bytes.Bytes.new() }
+    errdefer ctx.close()
+    let profile = command(mut ctx, "Target.createBrowserContext", "{}")?
+    ctx.profile = string_field(profile, "browserContextId")?
+    if origin is .Some(url) { ctx.fresh_tab(url)? }
+    ctx
+}
+
+fn Context.evaluate(mut ctx: Context, expression: str) -> str needs { std.sys.Clock } fails { Problem } {
+    let params = "{\"expression\":${std.json.encode(expression)},\"awaitPromise\":true,\"returnByValue\":true}"
+    let answer = command(mut ctx, "Runtime.evaluate", params)?
+    if answer.get_view("exceptionDetails") is .Some(_) {
+        fail Problem { message: "Browser request failed. Check the site, its network permissions and response limits." }
+    }
+    string_field(field(answer, "result")?, "value")?
+}

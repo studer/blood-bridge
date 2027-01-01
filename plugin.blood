@@ -1,0 +1,261 @@
+namespace bridge
+
+struct Problem { message: str }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+struct Search {
+    path: str
+    parameter: str
+    rows: str
+    title: str
+    link: str
+    summary: str
+    empty_text: str
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+struct Detail {
+    prefix: str
+    trailing_slash: bool
+    title: str
+    body: str
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+struct Markdown {
+    path: str
+    section: str
+    heading: str
+    summary: str
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+struct Plugin {
+    version: u64
+    id: str
+    host: str
+    name: str = ""
+    coverage: str = ""
+    examples: Vec<str> = []
+    max_html_bytes: u64 = 100000
+    @std.Json(omit_empty: true)
+    signed_in: str = ""
+    @std.Json(omit_empty: true)
+    mailbox: str = ""
+    @std.Json(omit_empty: true)
+    markdown: Option<Markdown> = .None
+    search: Search = Search { path: "", parameter: "", rows: "", title: "", link: "", summary: "", empty_text: "" }
+    detail: Detail = Detail { prefix: "", trailing_slash: false, title: "", body: "" }
+}
+
+fn valid_chars(s: str, chars: str) -> bool {
+    for i in 0..s.len() {
+        if s.byte(i) >= 128 || !chars.contains(s[i..i+1]) { return false }
+    }
+    true
+}
+
+fn safe_path(s: str) -> bool {
+    s.starts_with("/") && !s.contains("//") && !s.contains("/.") &&
+        s.len() <= 1024 && valid_chars(s, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-/~.")
+}
+
+fn permitted(p: Plugin, url: str) -> bool {
+    if p.signed_in != "" { return valid_message(url) }
+    let origin = "https://${p.host}"
+    url.starts_with("$origin${p.detail.prefix}") && safe_path(url[origin.len()..])
+}
+
+fn Plugin.json_index(p: Plugin) -> bool {
+    p.search.rows == "[]"
+}
+
+fn Plugin.response_limit(p: Plugin, detail: bool) -> u64 {
+    if detail && p.max_html_bytes > 1_000_000 { 1_000_000 } else { p.max_html_bytes }
+}
+
+fn search_url(p: Plugin, query: str) -> str {
+    if p.markdown is .Some(m) { return "https://${p.host}${m.path}" }
+    let url = "https://${p.host}${p.search.path}"
+    if p.search.parameter != "" {
+        url.push("?${p.search.parameter}=")
+        std.url.encode_component(mut url, query)
+    }
+    url
+}
+
+fn validate(p: Plugin, file: str) fails { Problem } {
+    let letters = "abcdefghijklmnopqrstuvwxyz"
+    let names = "${letters}0123456789_"
+    let display = "${names}ABCDEFGHIJKLMNOPQRSTUVWXYZ .+&'-"
+    if p.name.len() > 30 || p.coverage.len() > 42 || p.examples.len() > 3 ||
+        !valid_chars(p.name, display) || !valid_chars(p.coverage, display) {
+        fail Problem { message: "$file: invalid display name, coverage or example count" }
+    }
+    for i in 0..p.examples.len() {
+        let sample = p.examples[i]
+        for j in 0..i {
+            if sample == p.examples[j] { fail Problem { message: "$file: duplicate example search" } }
+        }
+        if sample.trim().is_empty() || sample.len() > 16 || !valid_chars(sample, display) {
+            fail Problem { message: "$file: invalid example search" }
+        }
+    }
+    if p.version != 1 { fail Problem { message: "$file: expected format version 1" } }
+    let limit = if p.json_index() { 2_500_000u64 } else { 1_000_000u64 }
+    if p.max_html_bytes == 0 || p.max_html_bytes > limit {
+        fail Problem { message: "$file: max_html_bytes must be between 1 and $limit" }
+    }
+    if p.json_index() {
+        let keys = "${names}ABCDEFGHIJKLMNOPQRSTUVWXYZ-"
+        if p.search.parameter != "" || p.search.empty_text != "" || p.signed_in != "" || p.mailbox != "" ||
+            !valid_chars(p.search.title, keys) || !valid_chars(p.search.link, keys) ||
+            p.search.summary.trim() == "" || !valid_chars(p.search.summary, "$keys ") {
+            fail Problem { message: "$file: JSON arrays require local filtering and simple field names" }
+        }
+    }
+    if p.id.len() == 0 || p.id.len() > 32 || !valid_chars(p.id, names) ||
+        !letters.contains(p.id[0..1]) || file != "${p.id}.json" {
+        fail Problem { message: "$file: invalid id or filename mismatch" }
+    }
+    if p.host.len() > 253 || !p.host.contains(".") || !valid_chars(p.host, "${letters}0123456789.-") {
+        fail Problem { message: "$file: invalid DNS name" }
+    }
+    let labels = p.host.split(".")
+    if !valid_chars(labels[labels.len()-1], letters) || p.host.ends_with(".localhost") ||
+        p.host.ends_with(".local") {
+        fail Problem { message: "$file: expected a public hostname" }
+    }
+    for part in labels {
+        if part.len() == 0 || part.len() > 63 || part.starts_with("-") || part.ends_with("-") {
+            fail Problem { message: "$file: invalid DNS label" }
+        }
+    }
+    if p.markdown is .Some(m) {
+        if !safe_path(m.path) || p.signed_in != "" || p.mailbox != "" ||
+            !m.section.starts_with("## ") || m.section.trim().len() < 4 || m.section.len() > 120 ||
+            !valid_chars(m.section, "$display#") || m.heading.len() < 3 || m.heading.len() > 6 ||
+            !valid_chars(m.heading, "#") || m.summary.trim() == "" || m.summary.len() > 80 ||
+            !valid_chars(m.summary, "${display}:*") {
+            fail Problem { message: "$file: invalid Markdown catalogue settings" }
+        }
+        return
+    }
+    let detail_ok = if p.signed_in != "" { p.detail.prefix == MESSAGE_PATH }
+        else { safe_path(p.detail.prefix) && p.detail.prefix.ends_with("/") }
+    if !safe_path(p.search.path) || !detail_ok {
+        fail Problem { message: "$file: invalid path or detail prefix" }
+    }
+    if !valid_chars(p.search.parameter, "${names}-") || p.search.parameter.len() > 32 ||
+        p.search.empty_text.len() > 160 || (p.search.parameter != "" && p.search.empty_text.trim() == "") {
+        fail Problem { message: "$file: check parameter and empty_text" }
+    }
+    let selectors: Vec<str> = [p.search.rows.clone(), p.search.title.clone(), p.search.link.clone(), p.search.summary.clone(), p.detail.title.clone(), p.detail.body.clone()]
+    if p.signed_in != "" || p.mailbox != "" {
+        if file != "runbox.json" || p.host != "runbox.com" { fail Problem { message: "Invalid authenticated plugin" } }
+        selectors.push(p.signed_in.clone())
+        selectors.push(p.mailbox.clone())
+    }
+    for css in selectors {
+        if css.trim() == "" || css.len() > 180 ||
+            !valid_chars(css, if p.signed_in == "" { "${names}ABCDEFGHIJKLMNOPQRSTUVWXYZ .#-[]~=>+,'" } else { "${names}ABCDEFGHIJKLMNOPQRSTUVWXYZ .#-[]~=>+^/?*,'" }) {
+            fail Problem { message: "$file: invalid or unsupported selector" }
+        }
+    }
+}
+
+fn read_definition(path: str, name: str) -> str needs { std.sys.Fs } fails { Problem } {
+    let .Ok(info) = try std.sys.Fs.stat(path) else { fail Problem { message: "Cannot inspect $name" } }
+    if info.kind != .File || info.len > 8192 {
+        fail Problem { message: "$name: expected regular file up to 8192 bytes" }
+    }
+    std.sys.Fs.read_text(path) ?? ""
+}
+
+// A catalogue has a single source. Omit the internal HTML defaults from the file.
+fn encode_definition(p: Plugin) -> str fails { Problem } {
+    if p.markdown is .None { return std.json.encode_pretty(p) }
+    let .Ok(fields) = try std.json.decode<Map<str, std.json.Value>>(std.json.encode(p)) else {
+        fail Problem { message: "Cannot encode plugin." }
+    }
+    let _ = fields.remove("search")
+    let _ = fields.remove("detail")
+    std.json.encode_pretty(fields)
+}
+
+fn decode_definition(raw: str, name: str, interactive: bool = false) -> Plugin fails { Problem } {
+    if raw.len() > 8192 { fail Problem { message: "Plugin files can be up to 8,192 bytes." } }
+    let p = match try std.json.decode<Plugin>(raw) {
+        .Ok(value) => value
+        .Err(err) => fail Problem { message: "$name: ${err.format()}" }
+    }
+    validate(p, if name == "" { "${p.id}.json" } else { name.clone() })?
+    if p.markdown is .Some(_) {
+        let .Ok(obj) = try std.json.decode<std.json.Value>(raw) else { fail Problem { message: "$name: invalid JSON" } }
+        if obj.get_view("search") is .Some(_) || obj.get_view("detail") is .Some(_) {
+            fail Problem { message: "$name: choose Markdown or HTML selectors, not both" }
+        }
+    }
+    if !interactive && (p.signed_in != "" || p.mailbox != "") {
+        fail Problem { message: "$name: sign-in selectors require the dedicated Runbox command" }
+    }
+    p
+}
+
+fn load_plugin(dir: str, name: str, allowed: str, interactive: bool = false) -> Plugin needs { std.sys.Fs } fails { Problem } {
+    let p = decode_definition(read_definition("$dir/$name", name)?, name, interactive)?
+    if !allowed.contains("\n${p.id} ${p.host}\n") {
+        fail Problem { message: "$name: id and host require approval in sites.txt" }
+    }
+    p
+}
+
+fn load_plugins(root: str, strict: bool) -> Vec<Plugin>
+    needs { std.sys.Fs, std.sys.Stdio } fails { Problem } {
+    let allowed = std.sys.Fs.read_text("$root/sites.txt") ?? ""
+    let dir = "$root/plugins"
+    let .Ok(entries) = try std.sys.Fs.list(dir) else { fail Problem { message: "Cannot list $dir" } }
+    let plugins: Vec<Plugin> = []
+    for entry in entries {
+        if !entry.name.ends_with(".json") { continue }
+        match try load_plugin(dir, entry.name, "\n$allowed\n") {
+            .Ok(p) => plugins.push(move p)
+            .Err(problem) => {
+                if strict { fail problem }
+                std.sys.Stdio.eprintln("Disabled plugin. ${problem.message}")
+            }
+        }
+    }
+    if strict && plugins.is_empty() { fail Problem { message: "No plugins in $dir" } }
+    plugins
+}
+
+test "conservative path and host boundaries" {
+    assert safe_path("/books/Hello-1.html")
+    assert !safe_path("//another.example/")
+    assert !safe_path("/x/../admin")
+    assert !safe_path("/x/%2e%2e/")
+    assert !safe_path("/x/?action=delete")
+    assert !safe_path("/x/\\another.example")
+}
+
+test "encode the query as a single value and scope the detail URL" {
+    let p = Plugin {
+        version: 1, id: "demo", host: "demo.example.org",
+        search: Search {
+            path: "/find", parameter: "q", rows: "li", title: "a",
+            link: "a", summary: "p", empty_text: "No results"
+        },
+        detail: Detail { prefix: "/items/", trailing_slash: false, title: "h1", body: "article" }
+    }
+    assert search_url(p, "a &q=#é") == "https://demo.example.org/find?q=a%20%26q%3D%23%C3%A9"
+    assert permitted(p, "https://demo.example.org/items/1")
+    assert !permitted(p, "https://demo.example.org.evil.org/items/1")
+    assert !permitted(p, "http://demo.example.org/items/1")
+    assert !permitted(p, "https://demo.example.org/items/../admin")
+    assert !permitted(p, "https://demo.example.org/items/1?do=delete")
+}

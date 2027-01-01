@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "id": "mail",
+  "host": "mail.example.test",
+  "search": {
+    "path": "/inbox",
+    "parameter": "q",
+    "rows": ".message",
+    "title": "a",
+    "link": "a",
+    "summary": ".sender",
+    "empty_text": "No matching messages."
+  },
+  "detail": {
+    "prefix": "/messages/",
+    "trailing_slash": false,
+    "title": "article h1",
+    "body": "article .body"
+  }
+}

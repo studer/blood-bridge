@@ -1,0 +1,116 @@
+namespace bridge
+
+test "Blood examples duplicate and round trip as standalone public plugins" {
+    provide { std.sys.Host } {
+        let s = Explorer.new([
+            load_plugin("plugins", "bloodbath.json", "\nbloodbath bloodbath.sh\n")?,
+            load_plugin("plugins", "bloodbuilds.json", "\nbloodbuilds bloodbuilds.com\n")?,
+            load_plugin("plugins", "awesomeblood.json", "\nawesomeblood awesome-blood.com\n")?
+        ])
+        for i in 0..s.plugins.len() {
+            s.apply_change(".", .Duplicate(i))?
+            s.editor.input(.Edit(.Id, "my_site"))
+            let raw = s.editor.draft.definition()?
+            let p = decode_definition(raw, "my_site.json")?
+            assert p.host == s.plugins[i].host
+            if i == 0 {
+                assert p.markdown is .Some(_) && !raw.contains("\"search\"") && !raw.contains("\"detail\"")
+                assert search_url(p, "hidden") == "https://bloodbath.sh/llms-full.txt"
+                assert (try decode_definition(raw.replace("####", "#"), "my_site.json")) is .Err(_)
+                assert (try decode_definition(raw.replace("/llms-full.txt", "//unapproved.org"), "my_site.json")) is .Err(_)
+                assert (try decode_definition(std.json.encode(p), "my_site.json")) is .Err(_)
+            } else if p.json_index() {
+                assert search_url(p, "private") == "https://awesome-blood.com/written-in-blood/search.json"
+                assert p.response_limit(false) == 2_500_000 && p.response_limit(true) == 1_000_000
+                assert (try decode_definition(raw.replace("2500000", "2500001"), "my_site.json")) is .Err(_)
+            } else {
+                assert p.markdown is .None
+                assert search_url(p, "one two") == "https://bloodbuilds.com/search?q=one%20two"
+            }
+        }
+    }
+}
+
+test "create a plugin, review locally, save as ordinary JSON and remove without deleting it" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.new()?
+        defer { tmp.close() catch { _ => assert false } }
+        let dir = tmp.path()
+        let s = Explorer.new([])
+        let scene = ui.Scene.new<Browse>(900.0, 560.0)
+        defer scene.close()
+        let shell = ui.FakeShell {}
+        scene.prefer(.Instant)
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw_explorer)
+        let root = ui.key("root").child("library").child("root")
+        let top = root.child("heading")
+        scene.input_with(mut s, .Activate { id: top.child("Create plugin") }, draw_explorer, browse_input)
+        assert s.editor.creating
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw_explorer)
+        assert (try s.apply_change(dir, .Review)) is .Err(_)
+        let id = root.child("form").child("fields").child("identity").child("Plugin ID").child("box").child("value")
+        let assert .Some(field) = scene.rect_of(id)
+        scene.input_with(mut s, .Down { x: field.x + 8.0, y: field.y + 8.0 }, draw_explorer, browse_input)
+        scene.input_with(mut s, .Up { x: field.x + 8.0, y: field.y + 8.0 }, draw_explorer, browse_input)
+        scene.input_with(mut s, .Commit { text: "shelf" }, draw_explorer, browse_input)
+        assert s.editor.draft.p.id == "shelf"
+        s.editor.input(.Edit(.Host, "books.example.org"))
+        s.editor.input(.Edit(.Rows, "li"))
+        s.editor.input(.Edit(.Title, "a"))
+        s.editor.input(.Edit(.Link, "a"))
+        s.editor.input(.Edit(.Summary, "p"))
+        s.editor.input(.Edit(.Heading, "h1"))
+        s.editor.input(.Edit(.Body, "article"))
+        s.editor.input(.Edit(.Examples, "Hello, World"))
+        s.apply_change(dir, .Review)?
+        assert !std.sys.Fs.exists("$dir/plugins/shelf.json")?
+        scene.invalidate()
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw_explorer)
+        scene.input_with(mut s, .Activate { id: root.child("confirm").child("Approve and install") }, draw_explorer, browse_input)
+        assert s.editor.pending is .Some(.Install)
+        s.apply_change(dir, .Install)?
+        let raw = std.sys.Fs.read_text("$dir/plugins/shelf.json")?
+        assert raw.contains("\n") && !raw.contains("signed_in") && !raw.contains("approved") && !raw.contains("mailbox")
+        let p = load_plugin("$dir/plugins", "shelf.json", "\nshelf books.example.org\n")?
+        assert p.examples.len() == 2 && p.examples[1] == "World"
+        assert s.plugins.len() == 1 && s.request is .Some(_)
+        s.request = .None
+        s.receive(Reply { index: 0, outcome: .Cleared })
+        s.apply_change(dir, .Toggle(0))?
+        let lib = Library.read(dir)?
+        let plugins: Vec<Plugin> = []
+        assert lib.append_imports(dir, mut plugins) == ""
+        assert plugins.len() == 1 && lib.enabled(plugins).is_empty()
+        s.request = .None
+        s.receive(Reply { index: 0, outcome: .Cleared })
+        s.apply_change(dir, .Toggle(0))?
+        assert s.active_count() == 1
+        s.editor.input(.Confirm(0))
+        s.apply_change(dir, .Remove(0))?
+        assert s.plugins.is_empty() && Library.read(dir)?.approved.is_empty()
+        assert std.sys.Fs.read_text("$dir/plugins/shelf.json")? == raw
+        s.request = .None
+        s.editor.input(.Start)
+        s.editor.input(.Path("$dir/plugins/shelf.json"))
+        s.apply_change(dir, .Review)?
+        s.apply_change(dir, .Install)?
+        assert s.plugins[0].id == "shelf"
+        assert (try s.review_import(raw, "")) is .Err(_)
+    }
+}
+
+test "installing and removing a site keeps other browser and result indices aligned" {
+    provide { std.sys.Host } {
+        let config = Config { root: ".", offline: true }
+        let manager = SessionManager { sites: Vec.new_linear<Site>() }
+        defer manager.close()
+        let p = load_plugin("plugins", "books.json", "\nbooks books.toscrape.com\n")?
+        let q = load_plugin("plugins", "toppreise.json", "\ntoppreise www.toppreise.ch\n")?
+        let _ = perform(config, mut manager, Request { index: 0, job: .Add(move p) })
+        let _ = perform(config, mut manager, Request { index: 1, job: .Add(move q) })
+        let _ = perform(config, mut manager, Request { index: 1, job: .Search("Example") })
+        let _ = perform(config, mut manager, Request { index: 0, job: .Forget })
+        assert manager.sites.len_linear() == 1 && manager.sites[0].plugin.id == "toppreise"
+        assert manager.sites[0].last[0].summary == "from CHF 94.00"
+    }
+}

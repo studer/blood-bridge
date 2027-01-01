@@ -1,0 +1,84 @@
+namespace bridge
+
+// All content is synthetic, fulfilled in the browser without a network request.
+test "interactive approval, private profile handoff, search, read and disconnect" {
+    provide { std.sys.Host } {
+        let cfg = Config { root: ".", offline: false, interactive: true }
+        let site = Site.new(mailbox_plugin(".")?)
+        defer site.close()
+        assert (try search(cfg, mut site, "Hello", false)) is .Err(_)
+        site.open(cfg, "https://runbox.com")?
+        let _ = command(mut site.contexts[0], "Emulation.setDeviceMetricsOverride",
+            r#"{"width":960,"height":540,"deviceScaleFactor":1,"mobile":false}"#)?
+        let _ = site.contexts[0].evaluate(r#"
+            history.replaceState(null,"","/mail")
+            document.body.innerHTML = '<input style="position:absolute;left:10px;top:10px;width:180px;height:50px">'
+            "ok"
+        "#)?
+        assert !site.signed_in()?
+        assert site.login_state()? == "account"
+        let frame = site.contexts[0].frame()?
+        assert frame.w == 960 && frame.h == 540
+        let _ = command(mut site.contexts[0], "Input.dispatchMouseEvent", r#"{"type":"mousePressed","x":40,"y":25,"button":"left","clickCount":1}"#)?
+        let _ = command(mut site.contexts[0], "Input.dispatchMouseEvent", r#"{"type":"mouseReleased","x":40,"y":25,"button":"left","clickCount":1}"#)?
+        site.contexts[0].type_text("hello")?
+        assert site.contexts[0].evaluate("String(document.activeElement.value === 'hello')")? == "true"
+        site.contexts[0].key_event("Backspace", 8)?
+        assert site.contexts[0].evaluate("String(document.activeElement.value === 'hell')")? == "true"
+        let _ = site.contexts[0].evaluate("document.body.innerHTML = '<input type=password>'; document.querySelector('input').focus(); 'ok'")?
+        site.contexts[0].type_text("Synthetic-É9! #42")?
+        assert site.contexts[0].evaluate("String(document.activeElement.value === 'Synthetic-É9! #42')")? == "true"
+        assert site.login_state()? == "challenge"
+        let _ = site.contexts[0].evaluate(r#"
+            document.body.innerHTML = '<span>Webmail</span><a>Manager</a><a>Contacts</a><a>Files</a><a>Account</a>'
+            "ok"
+        "#)?
+        assert site.login_state()? == "inbox"
+        let _ = site.contexts[0].evaluate("document.body.innerHTML += '<span>Compose</span>'; 'ok'")?
+        assert site.signed_in()?
+        let _ = site.contexts[0].evaluate("document.body.innerHTML += '<a>Log Out</a><input type=password>'; 'ok'")?
+        assert site.login_state()? == "challenge"
+        let _ = site.contexts[0].evaluate("document.querySelector('input').remove(); 'ok'")?
+        let _ = site.contexts[0].evaluate("history.replaceState(null,'','/app'); 'ok'")?
+        assert site.login_state()? == "route"
+        let _ = site.contexts[0].evaluate("history.replaceState(null,'','/mail'); 'ok'")?
+        let _ = site.contexts[0].evaluate(r#"
+            document.body.innerHTML = '<a href="/logout">Exit</a><a href="/mail/compose">Write</a>'
+            document.cookie = 'demo=1; path=/'
+            "ok"
+        "#)?
+        assert site.signed_in()?
+        assert (try search(cfg, mut site, "Hello", false)) is .Err(_)
+        site.approve()?
+        assert site.approval != ""
+        assert site.contexts[0].evaluate("String(document.cookie.includes('demo=1') && !document.querySelector('a'))")? == "true"
+        let _ = site.contexts[0].evaluate(r#"
+            globalThis.fetch = async url => new Response('<ul id="webmail"></ul>' +
+                (url.endsWith('/mail') ? '<div id="mailmessages"><div class="mailrow"><div class="mailfrom">Ada</div><a class="maillink subjectlink" href="/mail/read?message=42"><div class="mailsubject">Hello</div></a></div></div>' :
+                 '<h1>Hello</h1><pre>Test answer</pre>'))
+            "ok"
+        "#)?
+        let found = search(cfg, mut site, "hello", false)?
+        assert found.items.len() == 1 && found.items[0].summary == "Ada"
+        let id = found.items[0].id.clone()
+        assert (try get_detail(cfg, mut site, "runbox-1-0")) is .Err(_)
+        assert get_detail(cfg, mut site, id)?.body == "Test answer"
+        assert site.extractors.is_empty_linear() && site.contexts.len_linear() == 1
+        let _ = site.contexts[0].evaluate(r#"globalThis.fetch = async () => new Response('<input type="password">'); "ok""#)?
+        assert (try get_detail(cfg, mut site, id)) is .Err(_)
+        assert site.approval == "" && site.last.is_empty() && site.contexts.is_empty_linear()
+        assert (try get_detail(cfg, mut site, id)) is .Err(_)
+    }
+}
+
+test "incomplete challenges cannot be approved" {
+    provide { std.sys.Host } {
+        let cfg = Config { root: ".", offline: false, interactive: true }
+        let site = Site.new(mailbox_plugin(".")?)
+        defer site.close()
+        site.open(cfg, "https://runbox.com")?
+        let _ = site.contexts[0].evaluate(r#"history.replaceState(null,'','/mail'); document.body.innerHTML='<a href="/logout">Exit</a><div id="inbox"></div><input autocomplete="one-time-code">'; "ok""#)?
+        assert (try site.approve()) is .Err(_)
+        assert site.approval == "" && site.contexts.is_empty_linear()
+    }
+}

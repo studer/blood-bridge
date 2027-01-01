@@ -1,0 +1,225 @@
+namespace bridge
+
+enum Browse { Edit(str), Select(u64), Search, Example(str), Read(u64), Back, Reset, CopyLink, Manage(Action), Plugins(Change) }
+enum Job { Search(str), Read(str), Reset, Add(Plugin), Forget }
+struct Request { index: u64, job: Job }
+enum Outcome { Found(Results), Opened(Document), Cleared, Failed(str) }
+struct Reply { index: u64, outcome: Outcome }
+
+struct Tab {
+    query: str = ""
+    searched: str = ""
+    hits: Vec<Hit> = []
+    article: Option<Document> = .None
+    limited: bool = false
+    busy: str = ""
+    error: str = ""
+    copied: bool = false
+}
+
+struct Explorer {
+    plugins: Vec<Plugin>
+    tabs: Vec<Tab>
+    selected: u64 = 0
+    request: Option<Request> = .None
+    copy: Option<u64> = .None
+    panel: Screen = Screen {}
+    library: Library = Library {}
+    bundled: u64 = 0
+    warning: str = ""
+    editor: PluginEditor = PluginEditor {}
+}
+
+fn Explorer.new(move plugins: Vec<Plugin>, move library: Library = Library {}) -> Explorer {
+    let tabs = Vec.filled(plugins.len(), Tab {})
+    let selected = plugins.len() + 1
+    for i in 0..plugins.len() {
+        if !library.disabled.contains(plugins[i].id) { selected = i; break }
+    }
+    let bundled = plugins.len()
+    Explorer { plugins: move plugins, tabs: move tabs, selected, library: move library, bundled }
+}
+
+fn Tab.search_request(mut tab: Tab, index: u64) -> Option<Request> {
+    tab.error = ""
+    tab.article = .None
+    if tab.query.trim() == "" || tab.query.len() > 200 {
+        tab.error = if tab.query.trim() == "" { "Type a search term or choose an example." } else { "Shorten your query to 200 bytes or less." }
+        return .None
+    }
+    tab.searched = tab.query.trim().clone()
+    tab.hits.clear()
+    tab.busy = "Searching…"
+    .Some(Request { index, job: .Search(tab.searched.clone()) })
+}
+
+fn browse_input(mut s: Explorer, move msg: Browse, move cmds: ui.Cmds<Browse>) -> ui.Cmds<Browse> {
+    let i = s.selected
+    match msg {
+        .Select(next) => {
+            if next >= s.plugins.len() || !s.library.disabled.contains(s.plugins[next].id) {
+                s.selected = next
+                s.editor.pending = .None
+                s.editor.removing = .None
+            }
+        }
+        .Plugins(change) => { s.editor.input(change) }
+        .Manage(a) => { s.panel.action = a }
+        .Edit(value) => {
+            if i < s.tabs.len() {
+                s.tabs[i].query = value.clone()
+                if s.tabs[i].searched == "" { s.tabs[i].error = "" }
+            }
+        }
+        _ => {
+            if i >= s.tabs.len() || s.tabs[i].busy != "" || s.request is .Some(_) { return move cmds }
+            match msg {
+                .Back => { s.tabs[i].article = .None; s.tabs[i].error = "" }
+                .CopyLink => { s.copy = .Some(i) }
+                .Search => { s.request = s.tabs[i].search_request(i) }
+                .Example(text) => {
+                    s.tabs[i].query = text.clone()
+                    s.request = s.tabs[i].search_request(i)
+                }
+                .Read(n) => {
+                    if n < s.tabs[i].hits.len() {
+                        s.tabs[i].error = ""
+                        s.tabs[i].busy = "Opening result…"
+                        s.request = .Some(Request { index: i, job: .Read(s.tabs[i].hits[n].id.clone()) })
+                    }
+                }
+                .Reset => {
+                    s.tabs[i] = Tab { busy: "Resetting…" }
+                    s.request = .Some(Request { index: i, job: .Reset })
+                }
+                _ => ()
+            }
+        }
+    }
+    move cmds
+}
+
+fn Explorer.receive(mut s: Explorer, move reply: Reply) {
+    let i = reply.index
+    s.tabs[i].busy = ""
+    match move reply.outcome {
+        .Found(results) => {
+            s.tabs[i].limited = results.limited
+            s.tabs[i].hits = move results.items
+        }
+        .Opened(doc) => { s.tabs[i].article = .Some(move doc); s.tabs[i].copied = false }
+        .Cleared => { s.tabs[i] = Tab {} }
+        .Failed(reason) => { s.tabs[i].error = move reason }
+    }
+}
+
+fn perform(config: Config, mut manager: SessionManager, request: Request) -> Reply
+    needs { std.sys.Process, std.sys.Unix, std.sys.Poll, std.sys.Net, std.sys.Fs, std.sys.Clock } {
+    manager.expire()
+    let i = request.index
+    let outcome: Outcome = try {
+        match request.job {
+            .Search(query) => Outcome.Found(search(config, mut manager.sites[i], query, false)?)
+            .Read(id) => Outcome.Opened(get_detail(config, mut manager.sites[i], id)?)
+            .Reset => { manager.sites[i].reset(); Outcome.Cleared }
+            .Add(p) => { manager.sites.push_linear(Site.new(p.clone())); Outcome.Cleared }
+            .Forget => {
+                if move (try manager.sites.remove(i)) is .Ok(site) { site.close() }
+                Outcome.Cleared
+            }
+        }
+    } catch { Problem { message } => Outcome.Failed(move message) }
+    Reply { index: i, outcome: move outcome }
+}
+
+// One worker owns the browser contexts. Only public queries and results cross the channels.
+fn public_worker(config: Config, plugins: Vec<Plugin>, jobs: std.sync.Channel<Request>, replies: std.sync.Channel<Reply>)
+    needs { std.sys.Process, std.sys.Unix, std.sys.Poll, std.sys.Net, std.sys.Fs, std.sys.Clock } {
+    let manager = SessionManager { sites: Vec.new_linear<Site>() }
+    defer manager.close()
+    for p in plugins { manager.sites.push_linear(Site.new(p.clone())) }
+    loop {
+        let job = try { jobs.recv()? } catch { std.sync.ChannelClosed {} => { break } }
+        let reply = perform(config, mut manager, job)
+        if job.job is .Forget { continue }
+        if replies.try_send(move reply) is .Err(_) { break }
+    }
+}
+
+fn explore(config: Config, move s: Explorer)
+    needs { ui.WindowHost, std.tasks.Tasks, std.sys.Process, std.sys.Unix, std.sys.Poll, std.sys.Net, std.sys.Fs, std.sys.Clock } fails { Problem } {
+    let plugins = s.plugins.clone()
+    let sh = ui.Window.open(1040.0, 680.0, "Blood Bridge", .Dark, .Standard { min_w_pt: 900.0, min_h_pt: 560.0 })
+    if !sh.is_open() { fail Problem { message: "Could not open the Blood UI window" } }
+    defer sh.close()
+    let scene = ui.Scene.new<Browse>(1040.0, 680.0)
+    defer scene.close()
+    let refresh = 0u64
+    let events = [ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 }; 64]
+    // One outstanding request per tab. Imports can change the tab count.
+    let jobs = std.sync.Channel.unbounded<Request>()
+    let replies = std.sync.Channel.unbounded<Reply>()
+    scope {
+        let worker = fork { public_worker(config, plugins, jobs, replies) }
+        loop {
+            if s.editor.pending is .Some(change) {
+                let edit = change.clone()
+                try {
+                    if edit is .Export {
+                        if s.editor.review is .Some(_) {
+                            s.editor.copied = sh.clipboard_write(s.editor.raw)
+                            if !s.editor.copied { fail Problem { message: "Clipboard unavailable." } }
+                        }
+                    } else if edit is .Paste {
+                        let text = sh.clipboard_read() ?? ""
+                        if !text.trim().starts_with("{") { fail Problem { message: "Copy a JSON plugin first." } }
+                        s.review_import(text, "")?
+                    } else { s.apply_change(config.directory, edit)? }
+                } catch {
+                    Problem { message } => { s.editor.error = move message }
+                }
+                s.editor.pending = .None
+                scene.invalidate()
+            }
+            if s.request is .Some(job) {
+                if jobs.try_send(job.clone()) is .Err(_) {
+                    break
+                }
+                s.request = .None
+                scene.invalidate()
+            }
+            while replies.try_recv() is .Ok(reply) {
+                s.receive(move reply)
+                scene.invalidate()
+            }
+            if s.copy is .Some(i) {
+                if s.tabs[i].article is .Some(doc) {
+                    let ok = sh.clipboard_write(doc.url)
+                    s.tabs[i].copied = ok
+                    s.tabs[i].error = if ok { "" } else { "Clipboard unavailable." }
+                    scene.invalidate()
+                }
+                s.copy = .None
+            }
+            if s.selected == s.plugins.len() {
+                if s.panel.action != .None {
+                    manage_session(config.directory, mut s.panel)
+                    refresh = 0
+                }
+                if std.sys.Clock.now() >= refresh {
+                    s.panel.rows = all_sessions(config.directory)
+                    refresh = std.sys.Clock.now() + 1_000_000_000
+                    scene.invalidate()
+                }
+            }
+            let kind = scene.step_host_with(s, mut sh, draw_explorer)
+            if !(kind is .Idle) || sh.has_pending_submit() { let _ = sh.present(mut scene, kind, false) }
+            if !sh.poll_inputs_with(60, mut events, mut scene, mut s, ui.OutlineText {}, draw_explorer, browse_input) { break }
+        }
+        jobs.close()
+        replies.close()
+        worker.join_ok()
+    }
+    jobs.release()
+    replies.release()
+}

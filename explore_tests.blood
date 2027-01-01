@@ -1,0 +1,108 @@
+namespace bridge
+
+test "desktop switches plugins, searches with Enter, reads, resets and selects a session" {
+    provide { std.sys.Host } {
+        let config = Config { root: ".", offline: true }
+        let s = Explorer.new([
+            load_plugin("plugins", "books.json", "\nbooks books.toscrape.com\n")?,
+            load_plugin("plugins", "toppreise.json", "\ntoppreise www.toppreise.ch\n")?
+        ])
+        let manager = SessionManager { sites: Vec.new_linear<Site>() }
+        defer manager.close()
+        for plugin in s.plugins { manager.sites.push_linear(Site.new(plugin.clone())) }
+        let scene = ui.Scene.new<Browse>(1040.0, 680.0)
+        defer scene.close()
+        let shell = ui.FakeShell {}
+        scene.prefer(.Instant)
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw_explorer)
+        let root = ui.key("root")
+        let sidebar = root.child("sidebar")
+        let content = root.child("content")
+        let top = sidebar.child("plugins").child("links").child("site-1")
+        scene.input_with(mut s, .Activate { id: top }, draw_explorer, browse_input)
+        assert s.selected == 1
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw_explorer)
+        let assert .Some(field) = scene.rect_of(content.child("actions").child("query"))
+        scene.input_with(mut s, .Down { x: field.x + 10.0, y: field.y + 10.0 }, draw_explorer, browse_input)
+        scene.input_with(mut s, .Up { x: field.x + 10.0, y: field.y + 10.0 }, draw_explorer, browse_input)
+        scene.input_with(mut s, .Commit { text: "Example" }, draw_explorer, browse_input)
+        assert s.tabs[1].query == "Example"
+        scene.input_with(mut s, .Key { key: .Enter }, draw_explorer, browse_input)
+        let assert .Some(reqSearch) = s.request
+        assert reqSearch.job is .Search(_)
+        s.receive(perform(config, mut manager, reqSearch))
+        s.request = .None
+        assert s.tabs[1].hits.len() == 1 && s.tabs[1].hits[0].summary == "from CHF 94.00"
+        scene.invalidate()
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw_explorer)
+        let row = content.child("results").child("items").child(s.tabs[1].hits[0].id)
+        scene.input_with(mut s, .Activate { id: row }, draw_explorer, browse_input)
+        let assert .Some(reqRead) = s.request
+        assert reqRead.job is .Read(_)
+        s.receive(perform(config, mut manager, reqRead))
+        s.request = .None
+        let assert .Some(doc) = s.tabs[1].article
+        assert doc.body.contains("3 offers")
+        scene.invalidate()
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw_explorer)
+        scene.input_with(mut s, .Key { key: .Escape }, draw_explorer, browse_input)
+        assert s.tabs[1].article is .None && s.tabs[1].hits.len() == 1
+        scene.input_with(mut s, .Activate { id: content.child("heading").child("Reset session") }, draw_explorer, browse_input)
+        let assert .Some(reqReset) = s.request
+        assert reqReset.job is .Reset
+        s.receive(perform(config, mut manager, reqReset))
+        s.request = .None
+        assert s.tabs[1].hits.is_empty() && s.tabs[1].query == "" && manager.sites[1].last.is_empty()
+        s.panel.rows = [Status { id: "test", client: "Fixture", state: "Connected" }]
+        scene.input_with(mut s, .Activate { id: sidebar.child("site-2") }, draw_explorer, browse_input)
+        assert s.selected == 2
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw_explorer)
+        let revoke = root.child("manage").child("root").child("sessions").child("list").child("test").child("Revoke")
+        scene.input_with(mut s, .Activate { id: revoke }, draw_explorer, browse_input)
+        assert s.panel.action == .Revoke(0)
+    }
+}
+
+test "desktop keeps late results in their original plugin at minimum window size" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let config = Config { root: ".", offline: true }
+        let plugins: Vec<Plugin> = [
+            load_plugin("plugins", "books.json", "\nbooks books.toscrape.com\n")?,
+            load_plugin("plugins", "toppreise.json", "\ntoppreise www.toppreise.ch\n")?
+        ]
+        plugins[0].examples = ["Lantern"]
+        let s = Explorer.new(plugins.clone())
+        let scene = ui.Scene.new<Browse>(900.0, 560.0)
+        defer scene.close()
+        let shell = ui.FakeShell {}
+        scene.prefer(.Instant)
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw_explorer)
+        let root = ui.key("root")
+        let content = root.child("content")
+        let sample = content.child("welcome").child("examples").child("Lantern")
+        let assert .Some(chip) = scene.rect_of(sample)
+        let assert .Some(footer) = scene.rect_of(content.child("policy"))
+        assert chip.y + chip.h <= footer.y && footer.y + footer.h <= 560.0
+        scene.input_with(mut s, .Activate { id: sample }, draw_explorer, browse_input)
+        let assert .Some(req) = s.request
+        let jobs = std.sync.Channel.new<Request>(2)
+        let replies = std.sync.Channel.new<Reply>(2)
+        scope {
+            let worker = fork { public_worker(config, plugins, jobs, replies) }
+            let assert .Ok(_) = jobs.try_send(req.clone())
+            s.request = .None
+            let other = root.child("sidebar").child("plugins").child("links").child("site-1")
+            scene.input_with(mut s, .Activate { id: other }, draw_explorer, browse_input)
+            let assert .Ok(reply) = try replies.recv()
+            s.receive(move reply)
+            jobs.close()
+            replies.close()
+            worker.join_ok()
+        }
+        jobs.release()
+        replies.release()
+        assert s.selected == 1 && s.tabs[1].query == "" && s.tabs[1].hits.is_empty()
+        assert s.tabs[0].searched == "Lantern" && s.tabs[0].busy == "" && s.tabs[0].hits.len() == 1
+        assert s.tabs[0].hits[0].title == "The Lantern"
+    }
+}

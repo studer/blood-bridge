@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "id": "bloodbath",
+  "name": "Bloodbath",
+  "coverage": "Full project and resource catalogue",
+  "examples": ["Blood Browser", "Bloodshot", "Switchblade"],
+  "host": "bloodbath.sh",
+  "max_html_bytes": 500000,
+  "markdown": {
+    "path": "/llms-full.txt",
+    "section": "## All entries",
+    "heading": "####",
+    "summary": "- Description:"
+  }
+}

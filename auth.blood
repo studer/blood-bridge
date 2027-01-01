@@ -1,0 +1,47 @@
+namespace bridge
+
+// Only the operator's demo command supplies a socket. Plugins cannot select it.
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+struct Grant { port: u64, token: str }
+
+fn login_required() -> Problem {
+    Problem { message: "Sign in to the local demo mailbox, connect Blood Bridge and search again." }
+}
+
+priv fn read_grant(path: str) -> Grant needs { std.sys.Unix, std.sys.Poll, std.sys.Net, std.sys.Clock } fails { Problem } {
+    let .Ok(fd) = move (try std.sys.Unix.connect(path)) else { fail login_required() }
+    defer { let _ = try std.sys.Net.close(move fd) }
+    let poller = std.sys.Poll.open() catch { _ => fail login_required() }
+    defer { let _ = try std.sys.Poll.close(mut poller) }
+    std.sys.Poll.register_fd(mut poller, fd.borrow(), std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable)) catch {
+        _ => fail login_required()
+    }
+    let events: Vec<std.sys.PollEvent> = []
+    let buf = std.bytes.Bytes.new()
+    let deadline = std.sys.Clock.now() + 1_000_000_000
+    while buf.len() <= 256 {
+        let left = deadline.saturating_sub(std.sys.Clock.now())
+        if left == 0 || (std.sys.Poll.wait(mut poller, mut events, .Some(left)) ?? 0) == 0 { fail login_required() }
+        let count = std.sys.Net.recv_upto(fd, mut buf, 257) catch { _ => fail login_required() }
+        if count == 0 { break }
+    }
+    if buf.len() > 256 { fail login_required() }
+    let .Ok(grant) = try std.json.decode_bytes<Grant>(buf.view_of()) else { fail login_required() }
+    if grant.port < 1024 || grant.port > 65535 || grant.token.len() != 64 ||
+        !valid_chars(grant.token, "0123456789abcdef") { fail login_required() }
+    grant
+}
+
+fn Site.authorize(mut site: Site, config: Config, detail: bool) -> str
+    needs { std.sys.Process, std.sys.Clock, std.sys.Unix, std.sys.Poll, std.sys.Net } fails { Problem } {
+    let origin = "https://${site.plugin.host}"
+    if config.grant_socket == "" { return origin }
+    let grant = read_grant(config.grant_socket)?
+    if site.token != grant.token {
+        site.reset()
+        if detail { fail Problem { message: "Mailbox access changed. Search again for a new result id." } }
+        site.token = grant.token.clone()
+    }
+    "http://127.0.0.1:${grant.port}"
+}

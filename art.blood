@@ -1,0 +1,67 @@
+namespace bridge
+
+priv fn pt(x: f32, y: f32) -> ui.canvas.Pt { ui.canvas.Pt { x, y } }
+priv fn pen(rgb: u32, width: f32) -> ui.canvas.StrokeStyle {
+    ui.canvas.StrokeStyle { ink: ink(rgb), width, caps: 1 }
+}
+
+fn brand_mark(mut c: ui.canvas.Ctx, _time: ui.Time) {
+    let st = pen(BASE, 2.4)
+    c.line(pt(2.0, 17.0), pt(24.0, 17.0), st)
+    for x in [6.0f32, 20.0f32] { c.line(pt(x, 5.0), pt(x, 21.0), st) }
+    c.quad_bezier(pt(6.0, 6.0), pt(13.0, 20.0), pt(20.0, 6.0), st)
+}
+
+fn lens(mut c: ui.canvas.Ctx, _time: ui.Time) {
+    let st = pen(GREY, 1.7)
+    c.arc(pt(8.0, 8.0), 6.0, 0.0, 6.283185, st)
+    c.line(pt(12.5, 12.5), pt(17.5, 17.5), st)
+}
+
+// The empty search view uses the same vector scene on both desktop platforms.
+fn skyline(mut c: ui.canvas.Ctx, _time: ui.Time) {
+    let horizon = 102.0f32
+    for i in 0..36 {
+        let a = i.to_f32() * 0.174533
+        let b = a + 0.19
+        c.tri(pt(180.0, 55.0), pt(180.0 + 46.0 * std.f32.cos(a), 55.0 + 46.0 * std.f32.sin(a)),
+            pt(180.0 + 46.0 * std.f32.cos(b), 55.0 + 46.0 * std.f32.sin(b)),
+            ink(0xC45169), ink(0xFF9A81), ink(0xFF9A81), 0)
+    }
+    for i in 0..2 {
+        let side = if i == 0 { 1.0f32 } else { -1.0f32 }
+        let x = if i == 0 { 0.0f32 } else { 360.0f32 }
+        let top = if i == 0 { 62.0f32 } else { 52.0f32 }
+        c.tri(pt(x, horizon), pt(x+side*78.0, top), pt(x+side*194.0, horizon), ink(BASE), ink(0x39344E), ink(0x372236), 0)
+        c.tri(pt(x+side*70.0, horizon), pt(x+side*135.0, 70.0), pt(x+side*193.0, horizon), ink(0x252335), ink(0x49304A), ink(0x2A2132), 0)
+        c.tri(pt(x, horizon), pt(x+side*52.0, 72.0), pt(x+side*149.0, horizon), ink(BASE), ink(0x1C2030), ink(0x202132), 0)
+        let tower = x + side * 107.0
+        let cable = pen(PINK, 1.8)
+        c.quad_bezier(pt(x + side * 24.0, 85.0), pt(x + side * 74.0, 81.0), pt(tower, 32.0), cable)
+        for j in 1..6 {
+            let t = j.to_f32() / 6.0
+            let xx = x + side * (24.0 + 100.0*t - 17.0*t*t)
+            c.line(pt(xx, 85.0), pt(xx, 85.0 - 8.0*t - 45.0*t*t), pen(0xA96678, 1.1))
+        }
+        c.line(pt(tower, 27.0), pt(tower, horizon), pen(0xFFB19F, 4.0))
+        c.line(pt(tower - 6.0, horizon), pt(tower + 6.0, horizon), pen(0xC17883, 3.0))
+        for j in 0..4 {
+            let y = 111.0 + j.to_f32() * 6.0
+            let start = x + side * (50.0 + (j % 2).to_f32() * 30.0)
+            c.line(pt(start, y), pt(start + side * (72.0 - j.to_f32()*12.0), y), pen(0x39344E, 1.6))
+        }
+    }
+    for j in 1..16 {
+        let t = j.to_f32() / 16.0
+        let x = 107.0 + t * 146.0
+        c.line(pt(x, 85.0), pt(x, 32.0 + 151.0*t*(1.0-t)), pen(0x582E47, 1.25))
+    }
+    c.quad_bezier(pt(107.0, 32.0), pt(180.0, 107.5), pt(253.0, 32.0), pen(0xFFBCAC, 2.2))
+    c.line(pt(24.0, 86.0), pt(336.0, 86.0), pen(0xFFAD9A, 3.0))
+    c.line(pt(38.0, horizon), pt(322.0, horizon), pen(0x56506B, 1.2))
+    for j in 0..5 {
+        let y = 108.0 + 6.0 * j.to_f32()
+        let r = 33.0 - 5.5 * j.to_f32()
+        c.line(pt(180.0-r, y), pt(180.0+r, y), pen(if j < 2 { 0xCE7584 } else { 0x78455B }, 1.5))
+    }
+}

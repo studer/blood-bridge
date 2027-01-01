@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "id": "runbox",
+  "host": "runbox.com",
+  "signed_in": "ul#webmail, a[href='/mail/account_security'], a[href*='logout' i]",
+  "mailbox": "#mailmessages, #messagecell, a[href*='/mail/compose'], #inbox",
+  "search": {
+    "path": "/mail",
+    "parameter": "",
+    "rows": "#mailmessages .mailrow",
+    "title": ".mailsubject, a.subjectlink",
+    "link": "a.subjectlink",
+    "summary": ".mailfrom",
+    "empty_text": "No messages in this folder."
+  },
+  "detail": {
+    "prefix": "/mail/read?message=",
+    "trailing_slash": false,
+    "title": ".mailsubject, .subject, #subject, .message_subject, #messagesubject, h1",
+    "body": "#messagebody, #message_body, .messagebody, .message-body, .mailbody, #mailbody, pre"
+  }
+}

@@ -1,0 +1,117 @@
+namespace bridge
+
+struct Config {
+    root: str
+    offline: bool
+    interactive: bool = false
+    directory: str = ""
+    client: str = ""
+    grant_socket: str = ""
+}
+
+// The document stays detached. Plugin selectors, HTML and the base URL are JSON data.
+const EXTRACT: str = r#"
+((html, base, s, auth, state) => {
+  const doc = new DOMParser().parseFromString(html, 'text/html')
+  for (const node of doc.querySelectorAll('script,style,template')) node.remove()
+  if (auth && state(doc, auth, !!s.rows, false) !== 'ready') return {locked:true}
+  const text = (root, css) => {
+    const node = root.querySelector(css)
+    if (!auth && node?.matches('dl')) {
+      return Array.from(node.querySelectorAll('dt,dd'), el =>
+        el.textContent.trim() + (el.matches('dt') ? ': ' : '\n')).join('').trim()
+    }
+    const value = node?.textContent.trim() ?? null
+    return auth || !value ? value : value.replace(/[^\S\r\n]+/g, ' ')
+  }
+  if (!s.rows) return {title: text(doc, s.title), body: text(doc, s.body)}
+  const rows = Array.from(doc.querySelectorAll(s.rows))
+  const items = rows.map(row => {
+    const link = row.matches(s.link) ? row : row.querySelector(s.link)
+    const href = link?.getAttribute('href')
+    let url = null
+    if (href) {
+      try { url = new URL(href, base).href } catch {}
+    }
+    return {title: text(row, s.title), summary: text(row, s.summary), url}
+  })
+  return {items, first: rows.length === 1 ? rows[0].textContent.trim() : null}
+})
+"#
+
+priv fn extraction_error() -> Problem {
+    Problem { message: "Blood Browser extraction failed or exceeded its time or size limit" }
+}
+
+fn Site.close_extractor(mut site: Site) needs { std.sys.Process } {
+    if move (try site.extractors.pop_linear()) is .Ok(ctx) { ctx.close() }
+}
+
+fn Site.run_extractor(mut site: Site, config: Config, expression: str) -> str
+    needs { std.sys.Process, std.sys.Clock } fails { Problem } {
+    errdefer site.close_extractor()
+    if site.extractors.is_empty_linear() {
+        let ctx = Context.open(config, .None)?
+        site.extractors.push_linear(move ctx)
+    }
+    site.extractors[0].blank_tab()?
+    let raw = site.extractors[0].evaluate("JSON.stringify($expression)")?
+    if raw.len() > 160_000 { fail extraction_error() }
+    site.extractors[0].close_tab()?
+    // Do not retain a process that handled private mail.
+    if config.interactive || config.grant_socket != "" { site.close_extractor() }
+    raw
+}
+
+fn read_page(config: Config, mut site: Site, url: str, page: str) -> str
+    needs { std.sys.Process, std.sys.Unix, std.sys.Poll, std.sys.Net, std.sys.Fs, std.sys.Clock } fails { Problem } {
+    let markdown = site.plugin.markdown is .Some(_)
+    let index = page == "search" && site.plugin.json_index()
+    let data = if config.offline {
+        let ext = if markdown { "md" } else if index { "json" } else { "html" }
+        std.sys.Fs.read_text("${config.root}/fixtures/${site.plugin.id}/$page.$ext") ?? ""
+    } else {
+        site.fetch(config, url, page == "detail")?
+    }
+    if data.len() > site.plugin.response_limit(page == "detail") || data.trim() == "" || data.contains("\0") ||
+        (!markdown && !index && !data.trim().starts_with("<")) {
+        fail Problem { message: "Missing, oversized or invalid response for $page" }
+    }
+    data
+}
+
+fn extract(config: Config, mut site: Site, url: str, page: str) -> str
+    needs { std.sys.Process, std.sys.Unix, std.sys.Poll, std.sys.Net, std.sys.Fs, std.sys.Clock } fails { Problem } {
+    let html = read_page(config, mut site, url, page)?
+    let spec = if page == "search" { std.json.encode(site.plugin.search) } else { std.json.encode(site.plugin.detail) }
+    let auth = if config.interactive { std.json.encode(site.plugin) } else { "null" }
+    let state = if config.interactive { MAIL_STATE } else { "null" }
+    let data = site.run_extractor(config, "$EXTRACT(${std.json.encode(html)},${std.json.encode(url)},$spec,$auth,$state)")?
+    if config.interactive && data.contains(r#""locked":true"#) {
+        site.reset()
+        fail consent_required()
+    }
+    data
+}
+
+test "public extraction reuses the pipe with a fresh tab and recovers after failure" {
+    provide { std.sys.Host } {
+        let config = Config { root: ".", offline: true }
+        let plugin = load_plugin("plugins", "books.json", "\nbooks books.toscrape.com\n")?
+        let site = Site.new(move plugin)
+        defer site.close()
+        let found = search(config, mut site, "lantern", false)?
+        let id = found.items[0].id.clone()
+        assert get_detail(config, mut site, id)?.title == "The Lantern"
+        assert site.run_extractor(config, "(globalThis.marker = 7)")? == "7"
+        let serial = site.extractors[0].serial
+        assert site.extractors[0].tab == "" && site.contexts.is_empty_linear()
+        assert site.run_extractor(config, "[location.href, typeof globalThis.marker]")? == r#"["about:blank","undefined"]"#
+        assert site.extractors[0].serial > serial
+        assert (try site.run_extractor(config, "'x'.repeat(160000)")) is .Err(_)
+        assert site.extractors.is_empty_linear()
+        assert site.run_extractor(config, "42")? == "42"
+        site.expire(site.used + IDLE_NS)
+        assert site.extractors.is_empty_linear()
+    }
+}

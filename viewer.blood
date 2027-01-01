@@ -1,0 +1,126 @@
+namespace bridge
+
+struct Viewer {
+    window: ui.Window
+    scene: ui.Scene<Action>
+    screen: Screen
+    refresh: u64 = 0
+    focused: bool = false
+}
+
+fn Viewer.open(client: str, id: str) -> Viewer needs { ui.WindowHost } fails { Problem } {
+    let window = ui.Window.open(960.0, 668.0, "Blood Bridge  /  Runbox 6", .Dark, .Standard { min_w_pt: 960.0, min_h_pt: 668.0 })
+    if !window.is_open() { fail control_error() }
+    Viewer { window: move window, scene: ui.Scene.new<Action>(960.0, 668.0), screen: Screen { client: client.clone(), id: id.clone() } }
+}
+
+fn Viewer.close(mut view: Viewer) needs { ui.WindowHost } {
+    view.scene.close()
+    view.window.close()
+}
+
+fn Context.frame(mut ctx: Context) -> image.Image needs { std.sys.Clock } fails { Problem } {
+    let answer = command(mut ctx, "Page.captureScreenshot", r#"{"format":"png","captureBeyondViewport":false}"#)?
+    let .Ok(raw) = try answer.get("data") else { fail control_error() }
+    let .Some(b64) = raw.as_str() else { fail control_error() }
+    let input = std.bytes.of_str(b64)
+    let bytes = std.enc.base64_decode_vec_with(input.view_of(), .Standard, .Strict) catch { _ => fail control_error() }
+    let frame = image.decode(bytes.view_of(), image.Caps { max_pixels: 960 * 540 }) catch { _ => fail control_error() }
+    if frame.w != 960 || frame.h != 540 { fail control_error() }
+    frame
+}
+
+fn Context.type_text(mut ctx: Context, text: str) needs { std.sys.Clock } fails { Problem } {
+    if text != "" && text.len() <= 4096 {
+        let _ = command(mut ctx, "Input.insertText", "{\"text\":${std.json.encode(text)}}")?
+    }
+}
+
+fn Context.key_event(mut ctx: Context, key: str, code: i32) needs { std.sys.Clock } fails { Problem } {
+    for kind in ["keyDown", "keyUp"] {
+        let _ = command(mut ctx, "Input.dispatchKeyEvent",
+            "{\"type\":\"$kind\",\"key\":\"$key\",\"code\":\"$key\",\"windowsVirtualKeyCode\":$code}")?
+    }
+}
+
+// Forward events only from the visible browser surface. The control bar and
+// consent button are local. Never route keyboard events into MCP or logs.
+fn Viewer.forward(mut view: Viewer, mut ctx: Context, ev: ui.engine.HostEvent) -> bool
+    needs { ui.WindowHost, std.sys.Clock } fails { Problem } {
+    let .Some(area) = view.scene.rect_of(ui.key("root").child("page")) else { return false }
+    if ev.kind == ui.engine.EV_DOWN || ev.kind == ui.engine.EV_UP {
+        let x = ev.a.to_f32() / 16.0 - area.x
+        let y = ev.b.to_f32() / 16.0 - area.y
+        view.focused = x >= 0.0 && y >= 0.0 && x < area.w && y < area.h
+        if !view.focused { return false }
+        let kind = if ev.kind == ui.engine.EV_DOWN { "mousePressed" } else { "mouseReleased" }
+        let _ = command(mut ctx, "Input.dispatchMouseEvent",
+            "{\"type\":\"$kind\",\"x\":${x.to_u64()},\"y\":${y.to_u64()},\"button\":\"left\",\"clickCount\":1}")?
+        return true
+    }
+    if ev.kind == ui.engine.EV_SCROLL {
+        let dy = (0 - ev.b) / 16
+        let _ = command(mut ctx, "Input.dispatchMouseEvent",
+            "{\"type\":\"mouseWheel\",\"x\":480,\"y\":270,\"deltaX\":0,\"deltaY\":$dy}")?
+        return true
+    }
+    if ev.kind == ui.engine.EV_COMMIT || ev.kind == ui.engine.EV_PREEDIT {
+        let input = view.window.event_input(ev, 0.0, 0.0)
+        if view.focused && input is .Some(.Commit { text, .. }) { ctx.type_text(text)? }
+        return true
+    }
+    if !view.focused { return false }
+    if ev.kind == ui.engine.EV_TEXT {
+        if ev.b >= 32 && ev.b != 127 { ctx.type_text(std.text.from_scalar(ev.b.to_u32()))? }
+        return true
+    }
+    if ev.kind == ui.engine.EV_KEY {
+        if ev.a == ui.engine.HOST_KEY_BACKSPACE { ctx.key_event("Backspace", 8)? }
+        else if ev.a == ui.engine.HOST_KEY_ENTER { ctx.key_event("Enter", 13)? }
+        else if ev.a == ui.engine.HOST_KEY_TAB { ctx.key_event("Tab", 9)? }
+        else if ev.a == ui.engine.HOST_KEY_ESCAPE { ctx.key_event("Escape", 27)? }
+        else if ev.a == ui.engine.HOST_KEY_LEFT { ctx.key_event("ArrowLeft", 37)? }
+        else if ev.a == ui.engine.HOST_KEY_RIGHT { ctx.key_event("ArrowRight", 39)? }
+        return true
+    }
+    false
+}
+
+fn Viewer.step(mut view: Viewer, mut site: Site) -> bool
+    needs { ui.WindowHost, std.sys.Clock, std.sys.Process, std.sys.Random } fails { Problem } {
+    let events = [ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 }; 64]
+    let n = view.window.poll(0, mut events)
+    for i in 0..n {
+        let ev = events[i]
+        if ev.kind == ui.engine.EV_QUIT { return false }
+        if view.forward(mut site.contexts[0], ev)? {
+            view.refresh = 0
+        } else if !view.window.route_event_with(ev, mut view.scene, mut view.screen, draw_viewer, pressed) {
+            return false
+        }
+        if view.screen.action == .Cancel { return false }
+        if view.screen.action == .Grant && view.screen.ready {
+            site.approve()?
+            return false
+        }
+    }
+    if std.sys.Clock.now() >= view.refresh {
+        let state = site.login_state()?
+        view.screen.ready = state == "ready"
+        view.screen.note = match state {
+            "route" => "Open Runbox 6 to continue. Other Runbox pages cannot grant access."
+            "challenge" => "Complete the Runbox sign-in and any verification prompts here."
+            "account" => "Waiting for the Runbox 6 account menu. Open Webmail to continue."
+            "inbox" => "Account menu found. Open the Inbox in Webmail to continue."
+            _ => "Waiting for Runbox 6. Cancel if this page is unsupported."
+        }
+        let frame = site.contexts[0].frame()?
+        view.screen.picture = view.window.replace_image(view.screen.picture, frame.pixels.view_of(), 960, 540)
+        if view.screen.picture.is_none() { fail control_error() }
+        view.scene.invalidate()
+        view.refresh = std.sys.Clock.now() + 800_000_000
+    }
+    let kind = view.scene.step_host_with(view.screen, mut view.window, draw_viewer)
+    if !(kind is .Idle) || view.window.has_pending_submit() { let _ = view.window.present(mut view.scene, kind, false) }
+    true
+}

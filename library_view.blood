@@ -1,0 +1,118 @@
+namespace bridge
+
+fn Explorer.active_count(s: Explorer) -> u64 {
+    let n = 0u64
+    for p in s.plugins { if !s.library.disabled.contains(p.id) { n += 1 } }
+    n
+}
+
+priv fn plugin_row(s: Explorer, i: u64, mut v: ui.View<Change>) {
+    let p = s.plugins[i]
+    let off = s.library.disabled.contains(p.id)
+    let local = i >= s.bundled
+    let source = if local { "Personal" } else { "Built-in" }
+    let mode = if p.markdown is .Some(_) { "Markdown catalogue" } else if p.json_index() { "JSON index" } else if p.search.parameter == "" { "Local filter" } else { "Website search" }
+    v.col(p.id, ui.Box { style: tile(mut v, CARD), pad: ui.Insets.xy(18.0, 14.0), gap: 8.0 }) { mut v =>
+        v.row("main", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+            v.col("info", ui.Box { w: .Fill, gap: 5.0 }) { mut v =>
+                label(mut v, title(p), 16.0, WHITE, ui.FACE_BOLD)
+                label(mut v, p.host, 13.0, GREY)
+            }
+            if s.editor.removing == .Some(i) {
+                button(mut v, "Cancel", .Cancel)
+                button(mut v, "Confirm removal", .Remove(i), true)
+            } else if s.tabs[i].busy != "" {
+                label(mut v, s.tabs[i].busy, 13.0, MINT)
+            } else {
+                button(mut v, "Duplicate", .Duplicate(i))
+                if local { button(mut v, "Remove", .Confirm(i)) }
+                button(mut v, if off { "Enable" } else { "Disable" }, .Toggle(i), off)
+            }
+        }
+        if s.editor.removing == .Some(i) {
+            label(mut v, "Remove access and keep ~/.blood-bridge/plugins/${p.id}.json?", 13.0, PINK)
+        } else {
+            v.row("status", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                let color = if off { GREY } else { MINT }
+                v.rect("dot", ui.Box { w: .Fixed(6.0), h: .Fixed(6.0), style: tile(mut v, color, 3.0) })
+                label(mut v, if off { "Disabled" } else { "Enabled" }, 12.0, color, ui.FACE_SEMIBOLD)
+                label(mut v, "·   $source   ·   $mode", 12.0, GREY)
+                v.space()
+                label(mut v, "${p.id}.json", 12.0, GREY, ui.FACE_MONO)
+            }
+        }
+    }
+}
+
+priv fn import_form(e: PluginEditor, mut v: ui.View<Change>) {
+    label(mut v, "Enter the full path to a public plugin file or paste its JSON from the clipboard.", 14.0, GREY)
+    v.row("path", ui.Box { pad: ui.Insets.xy(12.0, 6.0), style: tile(mut v, CARD), gap: 10.0, align: .Center }) { mut v =>
+        v.field("file", "/path/to/plugin.json", e.path, input_style(mut v, e.path == "")) { move t => .Path(move t) }
+        v.key(.Enter, ui.Mods {}, .Review)
+        button(mut v, "Review file", .Review, true)
+    }
+    v.row("clipboard", ui.Box { gap: 12.0, align: .Center }) { mut v =>
+        button(mut v, "Paste JSON", .Paste)
+        label(mut v, "Review happens on this device.", 13.0, GREY)
+    }
+    v.spacer("push", .Fixed(1.0), .Fill)
+}
+
+priv fn review_plugin(p: Plugin, e: PluginEditor, mut v: ui.View<Change>) {
+    v.scroll("review", ui.Box { h: .Fill }) { mut v =>
+        v.col("summary", ui.Box { gap: 14.0, pad: ui.Insets.all(20.0), style: tile(mut v, CARD) }) { mut v =>
+            label(mut v, title(p), 19.0, WHITE, ui.FACE_BOLD)
+            label(mut v, "https://${p.host}", 16.0, MINT, ui.FACE_SEMIBOLD)
+            label(mut v, if p.search.parameter == "" { "Search terms stay on this device." } else { "Search terms go to this website in the ‘${p.search.parameter}’ parameter." }, 14.0, WHITE)
+            if p.markdown is .Some(m) {
+                label(mut v, "Catalogue   ${m.path}", 13.0, GREY, ui.FACE_MONO)
+                label(mut v, "Detail reads stay local. Links inside entries are never followed.", 13.0, GREY)
+            } else {
+                label(mut v, "Search page   ${p.search.path}", 13.0, GREY, ui.FACE_MONO)
+                label(mut v, "Detail links   ${p.detail.prefix}", 13.0, GREY, ui.FACE_MONO)
+            }
+            label(mut v, "MCP tools   ${p.id}_search   ·   ${p.id}_get", 13.0, GREY, ui.FACE_MONO)
+            label(mut v, "Save to ~/.blood-bridge/plugins/${p.id}.json", 13.0, GREY)
+            label(mut v, "Approve only public pages that are safe to read. Installation makes no web requests.", 14.0, WHITE)
+        }
+    }
+    v.row("confirm", ui.Box { gap: 10.0 }) { mut v =>
+        button(mut v, "Back", .Back)
+        button(mut v, if e.copied { "JSON copied" } else { "Copy JSON" }, .Export)
+        v.space()
+        button(mut v, "Approve and install", .Install, true)
+    }
+}
+
+fn draw_library(s: Explorer, mut v: ui.View<Change>) {
+    let e = s.editor
+    let editing = e.creating || e.adding
+    let heading = if e.review is .Some(_) { "Review plugin" } else if e.creating { "Create plugin" } else if e.adding { "Import plugin" } else { "Manage plugins" }
+    v.col("root", ui.Box { w: .Fill, h: .Fill, gap: 16.0, pad: ui.Insets.all(32.0) }) { mut v =>
+        v.row("heading", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+            label(mut v, heading, 26.0, WHITE, ui.FACE_BOLD)
+            v.space()
+            if editing {
+                button(mut v, "Cancel", .Cancel)
+                if e.creating && e.review is .None { button(mut v, "Review plugin", .Review, true) }
+            } else {
+                button(mut v, "Import JSON", .Start)
+                button(mut v, "Create plugin", .Create, true)
+            }
+        }
+        if e.error != "" { label(mut v, clipped(e.error, 180), 14.0, PINK) }
+        if e.review is .Some(p) { review_plugin(p, e, mut v) }
+        else if e.creating { draw_form(e.draft, mut v) }
+        else if e.adding { import_form(e, mut v) }
+        else {
+            label(mut v, "${s.active_count()} of ${s.plugins.len()} enabled   ·   Each plugin adds search and read tools.", 14.0, GREY)
+            if s.warning != "" { label(mut v, s.warning, 13.0, PINK) }
+            v.scroll("plugins", ui.Box { h: .Fill }) { mut v =>
+                v.col("list", ui.Box { gap: 10.0 }) { mut v =>
+                    for i in 0..s.plugins.len() { plugin_row(s, i, mut v) }
+                }
+            }
+            label(mut v, "Changes apply here immediately. Restart connected MCP servers to update their tools.", 13.0, GREY)
+        }
+    }
+}

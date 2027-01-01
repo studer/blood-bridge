@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "id": "awesomeblood",
+  "name": "Awesome Blood",
+  "coverage": "Written in Blood repositories",
+  "examples": ["Hemoglobin", "Blood Browser", "Bloodshot"],
+  "host": "awesome-blood.com",
+  "max_html_bytes": 2500000,
+  "search": {
+    "path": "/written-in-blood/search.json",
+    "parameter": "",
+    "rows": "[]",
+    "title": "name",
+    "link": "href",
+    "summary": "repo description",
+    "empty_text": ""
+  },
+  "detail": {
+    "prefix": "/written-in-blood/",
+    "trailing_slash": false,
+    "title": "main .masthead h1",
+    "body": "main aside dl"
+  }
+}

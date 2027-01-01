@@ -1,0 +1,7 @@
+awesomeblood awesome-blood.com
+books books.toscrape.com
+bloodbath bloodbath.sh
+bloodbuilds bloodbuilds.com
+quotes quotes.toscrape.com
+python www.python.org
+toppreise www.toppreise.ch

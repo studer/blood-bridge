@@ -1,0 +1,73 @@
+namespace bridge
+
+// Only the last search's matching entries are retained. Markdown links are text.
+fn catalogue_results(mut site: Site, m: Markdown, text: str, query: str, url: str) -> Results fails { Problem } {
+    let needle = std.text.ascii_lower_str(query)
+    let heading = "${m.heading} "
+    let active = false
+    let title = ""
+    let body = ""
+    let summary = ""
+    let hits: Vec<Hit> = []
+    let docs: Vec<Document> = []
+    let valid = 0u64
+    let skipped = 0u64
+    let limited = false
+    let lines = text.lines()
+    // Flush the final entry even if the file ends without another heading.
+    lines.push("## ")
+    for line in lines {
+        if !active {
+            if line.trim() == m.section { active = true }
+            continue
+        }
+        if line.starts_with("#") {
+            if title != "" {
+                if summary == "" { skipped += 1 }
+                else {
+                    valid += 1
+                    if std.text.ascii_lower_str("$title $body").contains(needle) {
+                        if hits.len() == 10 { limited = true; break }
+                        let name = clipped(title, 240)
+                        hits.push(Hit { id: "${site.plugin.id}-${site.generation + 1}-${hits.len()}", title: name.clone(),
+                            summary: clipped(summary, 500), url: url.clone() })
+                        docs.push(Document { title: name, body: clipped(body, 5000), url: url.clone(), truncated: body.len() > 5000 })
+                    }
+                }
+            }
+            if line.starts_with("## ") || line.starts_with("# ") { break }
+            title = if line.starts_with(heading) { line[heading.len()..].trim().clone() } else { "" }
+            body = ""
+            summary = ""
+        } else if title != "" && line.trim() != "" {
+            if line.starts_with(m.summary) { summary = line[m.summary.len()..].trim().clone() }
+            if body != "" { body.push("\n") }
+            body.push(line)
+        }
+    }
+    if valid == 0 { fail Problem { message: "${site.plugin.id}: missing catalogue section or entry fields." } }
+    site.entries = move docs
+    Results { items: move hits, skipped, limited }
+}
+
+// JSON directories supply data only. The normal result filter checks every detail URL.
+fn index_page(p: Plugin, data: str) -> Page fails { Problem } {
+    let .Ok(entries) = try std.json.decode<Vec<std.json.Value>>(data) else { fail invalid_layout(p, "index") }
+    let items: Vec<Row> = []
+    let fields = p.search.summary.split(" ")
+    for entry in entries {
+        let title = (entry.get(p.search.title) ?? std.json.Value.Null).as_str()
+        let link = (entry.get(p.search.link) ?? std.json.Value.Null).as_str()
+        let url: Option<str> = if link is .Some(path) && path.starts_with("/") { .Some("https://${p.host}$path") } else { link }
+        let summary = ""
+        for key in fields {
+            if entry.get_view(key) is .Some(v) && v.as_str() is .Some(s) && s.trim() != "" {
+                if summary != "" { summary.push(" · ") }
+                summary.push(clipped(s.trim(), 500))
+                if summary.len() >= 500 { break }
+            }
+        }
+        items.push(Row { title, url, summary: .Some(move summary) })
+    }
+    Page { items: move items, first: .None }
+}

@@ -1,0 +1,174 @@
+namespace bridge
+
+fn title(p: Plugin) -> str { if p.name.trim() == "" { p.id.clone() } else { p.name.clone() } }
+
+priv fn nav(mut v: ui.View<Browse>, name: str, index: u64, selected: u64, busy: bool, sessions: bool = false) {
+    let active = index == selected
+    let style = v.style(ui.Style {
+        bg: .Some(ink(if active { 0x37242F } else { RAIL }))
+        hover_bg: .Some(ink(if active { 0x402B38 } else { CARD })), radius: 10.0
+    })
+    v.row("site-$index", ui.Box { h: .Fixed(48.0), pad: ui.Insets.xy(10.0, 0.0), align: .Center, gap: 11.0, style }) { mut v =>
+        v.on_click(.Select(index))
+        v.describe_click_label(name)
+        let accents = [0xF2C084u32, 0x90C0FFu32, 0xC5A5FFu32, MINT]
+        let tones = [0x382E28u32, 0x243348u32, 0x332C49u32, 0x1B3736u32]
+        let color = if sessions { GREY } else { accents[index % 4] }
+        let tint = if sessions { CARD } else { tones[index % 4] }
+        v.row("icon", ui.Box { w: .Fixed(27.0), h: .Fixed(27.0), style: tile(mut v, tint, 7.0), align: .Center, justify: .Center }) { mut v =>
+            let glyph = if sessions { if name == "Sessions" { "≡" } else { "+" } } else { std.text.ascii_upper_str(name[0..1].clone()) }
+            label(mut v, glyph, 15.0, color, ui.FACE_BOLD)
+        }
+        v.col("caption", ui.Box { w: .Fill }) { mut v =>
+            label(mut v, clipped(name, 20), 14.0, if active { PINK } else { WHITE }, ui.FACE_SEMIBOLD)
+        }
+        if busy || active { v.rect("mark", ui.Box { w: .Fixed(6.0), h: .Fixed(6.0), style: tile(mut v, if busy { MINT } else { PINK }, 3.0) }) }
+    }
+}
+
+priv fn sidebar(s: Explorer, mut v: ui.View<Browse>) {
+    v.col("sidebar", ui.Box { w: .Fixed(242.0), h: .Fill, gap: 14.0, pad: ui.Insets.xy(15.0, 24.0), style: tile(mut v, RAIL, 0.0) }) { mut v =>
+        v.spacer("chrome", .Fixed(1.0), .Fixed(2.0))
+        v.row("brand", ui.Box { align: .Center, gap: 10.0, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+            v.row("badge", ui.Box { w: .Fixed(36.0), h: .Fixed(36.0), style: tile(mut v, PINK, 10.0), align: .Center, justify: .Center }) { mut v =>
+                v.canvas("bridge", ui.Size { w: 26.0, h: 26.0 }, brand_mark)
+            }
+            label(mut v, "Blood Bridge", 19.0, WHITE, ui.FACE_BOLD)
+        }
+        v.spacer("sep", .Fixed(1.0), .Fixed(8.0))
+        v.row("section", ui.Box { pad: ui.Insets.xy(10.0, 0.0), align: .Center }) { mut v =>
+            label(mut v, "PUBLIC PLUGINS", 11.0, GREY, ui.FACE_SEMIBOLD)
+            v.space()
+            label(mut v, "${s.active_count()}", 12.0, GREY, ui.FACE_MONO)
+        }
+        v.scroll("plugins", ui.Box { h: .Fill }) { mut v =>
+            v.col("links", ui.Box { gap: 5.0 }) { mut v =>
+                for i in 0..s.plugins.len() {
+                    if !s.library.disabled.contains(s.plugins[i].id) { nav(mut v, title(s.plugins[i]), i, s.selected, s.tabs[i].busy != "") }
+                }
+            }
+        }
+        v.rect("rule", ui.Box { h: .Fixed(1.0), style: tile(mut v, LINE, 0.0) })
+        nav(mut v, "Manage plugins", s.plugins.len() + 1, s.selected, false, true)
+        nav(mut v, "Sessions", s.plugins.len(), s.selected, false, true)
+        v.row("footer", ui.Box { pad: ui.Insets.xy(12.0, 0.0), align: .Center, gap: 7.0 }) { mut v =>
+            label(mut v, "Blood Browser", 12.0, GREY)
+            v.space()
+            label(mut v, "v0.7", 12.0, GREY, ui.FACE_MONO)
+        }
+    }
+}
+
+priv fn welcome(p: Plugin, mut v: ui.View<Browse>) {
+    v.col("welcome", ui.Box { align: .Center, justify: .Center, h: .Fill, gap: 13.0 }) { mut v =>
+        v.canvas("horizon", ui.Size { w: 360.0, h: 142.0 }, skyline)
+        label(mut v, "Search ${title(p)}", 22.0, WHITE, ui.FACE_BOLD)
+        label(mut v, if p.markdown is .Some(_) { "Search project names, descriptions and repository links." } else if p.json_index() { "Search the directory by title or summary." } else if p.search.parameter == "" { "Filter this page by title or summary." } else { "Enter a query to search the website." }, 14.0, GREY)
+        if !p.examples.is_empty() {
+            v.row("examples", ui.Box { w: .Hug, gap: 9.0, pad: ui.Insets.xy(0.0, 7.0) }) { mut v =>
+                for sample in p.examples { button(mut v, sample, .Example(sample.clone())) }
+            }
+        }
+        v.spacer("air", .Fixed(1.0), .Fixed(24.0))
+    }
+}
+
+priv fn list_results(tab: Tab, mut v: ui.View<Browse>) {
+    if tab.hits.is_empty() {
+        v.col("empty", ui.Box { h: .Fill, justify: .Center, align: .Center, gap: 10.0 }) { mut v =>
+            if tab.busy == "" && tab.error == "" {
+                label(mut v, "No matches for “${clipped(tab.searched, 42)}”", 18.0, WHITE, ui.FACE_SEMIBOLD)
+                label(mut v, "Try a shorter term or choose a different plugin.", 14.0, GREY)
+            }
+        }
+        return
+    }
+    let count = if tab.limited { "First 10 matches" } else if tab.hits.len() == 1 { "1 result" } else { "${tab.hits.len()} results" }
+    label(mut v, "$count for “${clipped(tab.searched, 64)}”", 14.0, GREY)
+    v.scroll("results", ui.Box { h: .Fill }) { mut v =>
+        v.col("items", ui.Box { gap: 9.0 }) { mut v =>
+            let card = v.style(ui.Style { bg: .Some(ink(CARD)), hover_bg: .Some(ink(0x262C3A)), radius: 12.0 })
+            for i in 0..tab.hits.len() {
+                let row = tab.hits[i]
+                v.row(row.id, ui.Box { style: card, gap: 16.0, pad: ui.Insets.all(18.0), align: .Center }) { mut v =>
+                    v.on_click(.Read(i))
+                    v.describe_click_label(row.title)
+                    v.col("text", ui.Box { w: .Fill, gap: 7.0 }) { mut v =>
+                        label(mut v, row.title, 16.0, WHITE, ui.FACE_SEMIBOLD)
+                        if row.summary != "" { label(mut v, row.summary, 14.0, MINT, ui.FACE_REGULAR) }
+                    }
+                    label(mut v, "›", 22.0, GREY)
+                }
+            }
+        }
+    }
+}
+
+priv fn draw_results(p: Plugin, tab: Tab, mut v: ui.View<Browse>) {
+    let local = p.search.parameter == ""
+    let coverage = if p.coverage != "" { p.coverage.clone() } else if p.markdown is .Some(_) { "Markdown catalogue" } else if p.json_index() { "JSON index" } else if local { "First page" } else { "Website search" }
+    v.col("content", ui.Box { w: .Fill, h: .Fill, gap: 18.0, pad: ui.Insets.all(32.0) }) { mut v =>
+        v.row("heading", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
+            v.col("name", ui.Box { gap: 6.0, w: .Fill }) { mut v =>
+                label(mut v, title(p), 26.0, WHITE, ui.FACE_BOLD)
+                label(mut v, "${p.host}   ·   $coverage", 13.0, GREY)
+            }
+            if tab.busy == "" { button(mut v, "Reset session", .Reset) }
+        }
+        if tab.article is .Some(doc) {
+            v.row("tools", ui.Box { align: .Center }) { mut v =>
+                button(mut v, "Back to results", .Back)
+                v.key(.Escape, ui.Mods {}, .Back)
+                v.space()
+                let copy = if p.markdown is .Some(_) { "Copy catalogue link" } else { "Copy link" }
+                button(mut v, if tab.copied { "Link copied" } else { copy }, .CopyLink)
+            }
+            if tab.error != "" { label(mut v, tab.error, 14.0, PINK) }
+            v.scroll("page", ui.Box { h: .Fill }) { mut v =>
+                v.col("article", ui.Box { gap: 16.0, pad: ui.Insets.all(22.0), style: tile(mut v, CARD) }) { mut v =>
+                    label(mut v, doc.title, 21.0, WHITE, ui.FACE_BOLD)
+                    label(mut v, doc.url, 13.0, MINT)
+                    label(mut v, doc.body, 16.0, WHITE, ui.FACE_REGULAR)
+                    if doc.truncated { label(mut v, "Showing the first 5,000 bytes.", 13.0, GREY) }
+                }
+            }
+            return
+        }
+        let box = v.style(ui.Style { bg: .Some(ink(CARD)), radius: 13.0, border: .Some(ink(LINE)), border_w: 1.0 })
+        v.row("actions", ui.Box { h: .Fixed(56.0), style: box, pad: ui.Insets.xy(10.0, 0.0), gap: 8.0, align: .Center }) { mut v =>
+            v.canvas("lens", ui.Size { w: 20.0, h: 20.0 }, lens)
+            let st = v.style(ui.Style { bg: .Some(ink(CARD)), color: .Some(ink(WHITE)), caret_ink: .Some(ink(PINK)), font: ui.Font.sized(16.0, ui.FACE_REGULAR) })
+            v.field("query", "Enter a search term", tab.query, ui.FieldSpec { style: st, h: .Fixed(40.0) }) { move t => .Edit(move t) }
+            v.key(.Enter, ui.Mods {}, .Search)
+            if tab.busy == "" { button(mut v, "Search", .Search, true) }
+            else { label(mut v, tab.busy, 14.0, MINT) }
+        }
+        if tab.error != "" { label(mut v, tab.error, 14.0, PINK) }
+        if tab.searched == "" { welcome(p, mut v) }
+        else { list_results(tab, mut v) }
+        v.row("policy", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            v.rect("dot", ui.Box { w: .Fixed(6.0), h: .Fixed(6.0), style: tile(mut v, if local { MINT } else { PINK }, 3.0) })
+            label(mut v, if local { "Your query stays on this device" } else { "Your query goes to ${p.host}" }, 12.0, GREY)
+            v.space()
+            label(mut v, "${p.id}_search", 12.0, GREY, ui.FACE_MONO)
+        }
+    }
+}
+
+fn draw_explorer(s: Explorer, mut v: ui.View<Browse>) {
+    v.row("root", ui.Box { h: .Fill, style: tile(mut v, BASE, 0.0) }) { mut v =>
+        sidebar(s, mut v)
+        v.rect("divider", ui.Box { w: .Fixed(1.0), h: .Fill, style: tile(mut v, LINE, 0.0) })
+        if s.selected < s.plugins.len() { draw_results(s.plugins[s.selected], s.tabs[s.selected], mut v) }
+        else if s.selected == s.plugins.len() + 1 {
+            v.scope("library", |move c: Change| -> Browse { .Plugins(move c) }) { mut child =>
+                draw_library(s, mut child)
+            }
+        }
+        else {
+            v.scope("manage", |move a: Action| -> Browse { .Manage(a) }) { mut child =>
+                draw_panel(s.panel, mut child)
+            }
+        }
+    }
+}

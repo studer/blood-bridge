@@ -1,0 +1,19 @@
+.blood/
+*.exe
+*.dll
+*.pdb
+*.lib
+*.exp
+*.o
+*.obj
+/bridge
+/bridge [0-9]*
+/bridge-next
+/Blood Bridge.app/
+.DS_Store
+.env
+.env.*
+.blood-bridge/
+.tools/
+.b2-link-*/
+__pycache__/

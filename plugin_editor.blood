@@ -1,0 +1,119 @@
+namespace bridge
+
+enum Change {
+    Start, Path(str), Review, Paste, Install, Toggle(u64), Confirm(u64), Remove(u64), Cancel,
+    Create, Duplicate(u64), Edit(Property, str), Format(bool), Slash, Back, Export
+}
+struct PluginEditor {
+    adding: bool = false
+    creating: bool = false
+    draft: Draft = Draft {}
+    copied: bool = false
+    path: str = ""
+    raw: str = ""
+    review: Option<Plugin> = .None
+    removing: Option<u64> = .None
+    pending: Option<Change> = .None
+    error: str = ""
+}
+
+fn PluginEditor.input(mut e: PluginEditor, c: Change) {
+    e.error = ""
+    match c {
+        .Create => { e.creating = true; e.removing = .None }
+        .Edit(field, text) => { e.draft.update(field, text) }
+        .Format(md) => { e.draft.catalogue = md }
+        .Slash => { e.draft.p.detail.trailing_slash = !e.draft.p.detail.trailing_slash }
+        .Back => { e.review = .None; e.raw = ""; e.copied = false }
+        .Start => { e.adding = true; e.removing = .None }
+        .Path(path) => { e.path = path.clone() }
+        .Confirm(i) => { e.removing = .Some(i) }
+        .Cancel => { e = PluginEditor {} }
+        _ => { e.pending = .Some(c.clone()) }
+    }
+}
+
+fn Explorer.review_import(mut s: Explorer, raw: str, name: str) fails { Problem } {
+    let p = decode_definition(raw, name)?
+    check_import(s.plugins, p)?
+    s.editor.review = .Some(move p)
+    s.editor.raw = raw.clone()
+}
+
+// Save first. A failed write leaves the visible plugins and browser contexts intact.
+fn Explorer.apply_change(mut s: Explorer, dir: str, c: Change) needs { std.sys.Fs } fails { Problem } {
+    if c is .Duplicate(i) {
+        if i < s.plugins.len() {
+            let p = s.plugins[i].clone()
+            p.id = ""
+            let draft = Draft { examples: std.text.join(p.examples, ", "), limit: "${p.max_html_bytes}" }
+            if p.markdown is .Some(m) {
+                draft.catalogue = true
+                draft.md = m.clone()
+                p.search.path = "/"
+                p.detail.prefix = "/"
+            }
+            draft.p = move p
+            s.editor = PluginEditor { creating: true, draft: move draft }
+        }
+        return
+    }
+    if c is .Review {
+        if s.editor.creating {
+            let raw = s.editor.draft.definition()?
+            s.review_import(raw, "")?
+            return
+        }
+        let path = s.editor.path.trim().clone()
+        if path.starts_with("~/") { path = std.path.join(std.path.parent(dir) ?? "", path[2..].clone()) }
+        if !path.starts_with("/") || !path.ends_with(".json") {
+            fail Problem { message: "Enter the full path to a .json file." }
+        }
+        let name = std.path.file_name(path) ?? ""
+        s.review_import(read_definition(path, name)?, name)?
+        return
+    }
+    if s.request is .Some(_) { fail Problem { message: "Please try again after the current action." } }
+    if std.json.encode(Library.read(dir)?) != std.json.encode(s.library) {
+        fail Problem { message: "The plugin list has changed in another window. Reopen Blood Bridge to reload it." }
+    }
+    let lib = s.library.clone()
+    match c {
+        .Install => {
+            let .Some(p) = s.editor.review else { return }
+            check_import(s.plugins, p)?
+            lib.install(dir, p, s.editor.raw)?
+            s.request = .Some(Request { index: s.plugins.len(), job: .Add(p.clone()) })
+            s.tabs.push(Tab { busy: "Installing…" })
+            s.plugins.push(p.clone())
+        }
+        .Toggle(i) => {
+            if i >= s.plugins.len() || s.tabs[i].busy != "" { return }
+            let id = s.plugins[i].id
+            let turning_on = lib.disabled.contains(id)
+            if turning_on { lib.enable(id) } else { lib.disabled.push(id.clone()) }
+            lib.save(dir)?
+            if !turning_on {
+                s.tabs[i] = Tab { busy: "Closing…" }
+                s.request = .Some(Request { index: i, job: .Reset })
+            }
+        }
+        .Remove(i) => {
+            if i < s.bundled || i >= s.plugins.len() || s.editor.removing != .Some(i) { return }
+            // Removing a row shifts later indices. Wait for replies addressed to those tabs.
+            for n in i..s.tabs.len() {
+                if s.tabs[n].busy != "" { fail Problem { message: "Wait for active requests to finish, then try again." } }
+            }
+            lib.forget(s.plugins[i].id)
+            lib.enable(s.plugins[i].id)
+            lib.save(dir)?
+            let _ = s.plugins.remove(i) ?? return
+            let _ = s.tabs.remove(i) ?? return
+            s.request = .Some(Request { index: i, job: .Forget })
+        }
+        _ => return
+    }
+    s.library = move lib
+    s.selected = s.plugins.len() + 1
+    s.editor = PluginEditor {}
+}

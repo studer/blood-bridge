@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "id": "python",
+  "name": "Python.org",
+  "coverage": "Website search",
+  "examples": ["asyncio", "pip", "Releases"],
+  "host": "www.python.org",
+  "search": {
+    "path": "/search/",
+    "parameter": "q",
+    "rows": "ul.list-recent-events li",
+    "title": "h3 a",
+    "link": "h3 a",
+    "summary": "p",
+    "empty_text": "No results found."
+  },
+  "detail": {
+    "prefix": "/",
+    "trailing_slash": false,
+    "title": ".main-content h1",
+    "body": ".main-content article, .main-content .job-description"
+  }
+}

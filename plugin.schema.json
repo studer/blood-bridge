@@ -1,0 +1,83 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Blood Bridge public website plugin v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version", "id", "host"],
+  "oneOf": [
+    { "required": ["search", "detail"], "not": { "required": ["markdown"] } },
+    { "required": ["markdown"], "not": { "anyOf": [{ "required": ["search"] }, { "required": ["detail"] }] } }
+  ],
+  "if": {
+    "required": ["search"],
+    "properties": { "search": { "properties": { "rows": { "const": "[]" } } } }
+  },
+  "then": {
+    "properties": {
+      "search": {
+        "properties": {
+          "parameter": { "const": "" }, "empty_text": { "const": "" },
+          "title": { "pattern": "^[a-zA-Z0-9_-]+$" },
+          "link": { "pattern": "^[a-zA-Z0-9_-]+$" },
+          "summary": { "pattern": "^(?=.*[a-zA-Z0-9_-])[a-zA-Z0-9_ -]+$" }
+        }
+      }
+    }
+  },
+  "else": { "properties": { "max_html_bytes": { "maximum": 1000000 } } },
+  "properties": {
+    "version": { "const": 1 },
+    "name": { "type": "string", "maxLength": 30, "pattern": "^[a-zA-Z0-9_ .+&'-]*$" },
+    "coverage": { "type": "string", "maxLength": 42, "pattern": "^[a-zA-Z0-9_ .+&'-]*$" },
+    "examples": { "type": "array", "maxItems": 3, "uniqueItems": true, "items": { "type": "string", "maxLength": 16, "pattern": "^(?=.*\\S)[a-zA-Z0-9_ .+&'-]+$" } },
+    "max_html_bytes": { "type": "integer", "minimum": 1, "maximum": 2500000, "default": 100000 },
+    "id": { "type": "string", "pattern": "^[a-z][a-z0-9_]{0,31}$", "description": "Filename stem and MCP tool prefix." },
+    "host": {
+      "type": "string", "maxLength": 253,
+      "pattern": "^(?!.*\\.(?:localhost|local)$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z]{1,63}$",
+      "description": "Approved HTTPS hostname without port or scheme."
+    },
+    "markdown": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "section", "heading", "summary"],
+      "properties": {
+        "path": { "$ref": "#/$defs/path" },
+        "section": { "type": "string", "maxLength": 120, "pattern": "^## (?=.*\\S)[a-zA-Z0-9_ .+&#'-]+$" },
+        "heading": { "type": "string", "pattern": "^#{3,6}$" },
+        "summary": { "type": "string", "maxLength": 80, "pattern": "^(?=.*\\S)[a-zA-Z0-9_ .+&':*-]+$" }
+      }
+    },
+    "search": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "parameter", "rows", "title", "link", "summary", "empty_text"],
+      "properties": {
+        "path": { "$ref": "#/$defs/path" },
+        "parameter": { "type": "string", "pattern": "^[a-z0-9_-]{0,32}$", "description": "GET parameter name. Leave empty to filter the first page locally." },
+        "rows": { "$ref": "#/$defs/css", "description": "CSS selector for result containers, or [] for a top-level JSON array." },
+        "title": { "$ref": "#/$defs/css" },
+        "link": { "$ref": "#/$defs/css", "description": "Element within a row containing the href." },
+        "summary": { "$ref": "#/$defs/css" },
+        "empty_text": { "type": "string", "maxLength": 160, "description": "Exact text of a single empty row in remote search." }
+      },
+      "if": { "properties": { "parameter": { "minLength": 1 } } },
+      "then": { "properties": { "empty_text": { "pattern": "\\S" } } }
+    },
+    "detail": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["prefix", "trailing_slash", "title", "body"],
+      "properties": {
+        "prefix": { "$ref": "#/$defs/path", "pattern": "/$", "description": "Only permit same-host detail links under this directory." },
+        "trailing_slash": { "type": "boolean", "description": "Append a slash if absent before requesting a detail URL." },
+        "title": { "$ref": "#/$defs/css" },
+        "body": { "$ref": "#/$defs/css" }
+      }
+    }
+  },
+  "$defs": {
+    "css": { "type": "string", "minLength": 1, "maxLength": 180, "pattern": "^(?=.*\\S)[a-zA-Z0-9_ .#\\[\\]~=>+,'-]+$" },
+    "path": { "type": "string", "maxLength": 1024, "pattern": "^(?!.*\\/(?:\\/|\\.))\\/[a-zA-Z0-9_~.\\/-]*$" }
+  }
+}

@@ -1,0 +1,99 @@
+namespace bridge
+
+// The stdio runner normally sleeps inside a blocking read. Multiplex its
+// existing framer with the local controls so revocation works between calls.
+fn interactive_server(config: Config, mut manager: SessionManager, mut session: mcp.Session)
+    needs { ui.WindowHost, std.sys.Random, std.sys.Stdio, std.sys.Process, std.sys.Unix, std.sys.Poll, std.sys.Net, std.sys.Fs, std.sys.Clock }
+    fails { Problem, mcp.Error, mcp.stdio.Error } {
+    let unique = new_id()?
+    let op = Operator { id: unique[0..12].clone() }
+    let path = socket_path(config.directory, op.id)?
+    let .Ok(listener) = move (try std.sys.Unix.listen_with_mode(path, 8, 0o600)) else { fail control_error() }
+    defer { let _ = try std.sys.Net.close(move listener); let _ = try std.sys.Fs.remove(path) }
+    let poller = std.sys.Poll.open() catch { _ => fail control_error() }
+    defer { let _ = try std.sys.Poll.close(mut poller) }
+    std.sys.Poll.register(mut poller, 0, std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable)) catch { _ => fail control_error() }
+    std.sys.Poll.register_fd(mut poller, listener.borrow(), std.sys.Token { raw: 2 }, std.sys.Interest.of(.Readable)) catch { _ => fail control_error() }
+    let channels: Vec<std.sys.PollEvent> = []
+    let input = std.bytes.Bytes.new()
+    let line = std.bytes.Bytes.new()
+    let framer = mcp.LineFramer.new(session.max_message_bytes())?
+    let runner = mcp.stdio.Runner.new()
+    let windows: Vec<Viewer> = []
+    defer { if !windows.is_empty() { windows[0].close() } }
+    loop {
+        if !op.login && !windows.is_empty() {
+            windows[0].close()
+            windows.clear()
+        }
+        if op.login {
+            try {
+                if windows.is_empty() {
+                    manager.sites[0].begin_login(config)?
+                    windows.push(Viewer.open(config.client, op.id)?)
+                }
+                if !windows[0].step(mut manager.sites[0])? {
+                    op.login = false
+                    if manager.sites[0].approval == "" { manager.sites[0].reset() }
+                }
+            } catch {
+                Problem { .. } => {
+                    manager.sites[0].reset()
+                    op.login = false
+                    op.failed = true
+                }
+            }
+            if !op.login { continue }
+        }
+        let timeout: Option<u64> = if op.login { Option<u64>.Some(20_000_000) } else { .None }
+        let _ = std.sys.Poll.wait(mut poller, mut channels, timeout) catch { _ => fail control_error() }
+        let read = false
+        for ch in channels {
+            if ch.token.raw == 2 { op.handle(listener, mut manager.sites[0], config.client) }
+            else { read = true }
+        }
+        if !read { continue }
+        input.clear()
+        let n = std.sys.Stdio.read_in_max(mut input, 16384) catch { _ => fail control_error() }
+        let pos = 0u64
+        loop {
+            if n == 0 {
+                match framer.finish_into(mut line) {
+                    .Empty => return
+                    .TooLong => { session.reject_oversized(); let _ = runner.flush(mut session)?; return }
+                    .Line => ()
+                }
+            } else {
+                if pos == n { break }
+                match framer.feed(input.view_range(pos, n), mut line) {
+                    .NeedMore => break
+                    .TooLong(consumed) => {
+                        pos += consumed
+                        session.reject_oversized()
+                        if !runner.flush(mut session)? { return }
+                        continue
+                    }
+                    .Line(consumed) => pos += consumed
+                }
+            }
+            if (move session.feed(line.view_of())) is .Some(event) {
+                if move event is .CallTool(call) {
+                    let result = invoke(config, mut manager, call) catch {
+                        Problem { message } => mcp.Tool.Result.error(move message)
+                        _ => ?
+                    }
+                    // Drain queued revocations before publishing an in-flight read.
+                    for _i in 0..8 {
+                        if !wait_read(listener, 0) { break }
+                        op.handle(listener, mut manager.sites[0], config.client)
+                    }
+                    if manager.sites[0].approval == "" {
+                        result = mcp.Tool.Result.error(consent_required().message.clone())
+                    }
+                    let _ = session.reply_tool(call.id, move result)
+                }
+            }
+            if !runner.flush(mut session)? || n == 0 { return }
+        }
+    }
+}

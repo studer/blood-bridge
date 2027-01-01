@@ -1,0 +1,106 @@
+namespace bridge
+
+// Only the local review action can create an approval. A community file
+// contains a definition alone and cannot grant itself a host.
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+struct Library {
+    disabled: Vec<str> = []
+    approved: Vec<str> = []
+}
+
+fn Library.read(dir: str) -> Library needs { std.sys.Fs } fails { Problem } {
+    let path = "$dir/library.json"
+    let issue = Problem { message: "Cannot read $path. Check the file before restarting Blood Bridge." }
+    let .Ok(exists) = try std.sys.Fs.exists(path) else { fail issue }
+    if !exists { return Library {} }
+    let .Ok(info) = try std.sys.Fs.stat(path) else { fail issue }
+    if info.kind != .File || info.len > 1048576 { fail issue }
+    let raw = std.sys.Fs.read_text(path) ?? ""
+    let .Ok(lib) = try std.json.decode<Library>(raw) else { fail issue }
+    lib
+}
+
+fn Library.save(lib: Library, dir: str) needs { std.sys.Fs } fails { Problem } {
+    let raw = std.json.encode(lib)
+    if raw.len() > 1048576 { fail Problem { message: "Plugin storage is full. Remove an imported plugin first." } }
+    std.sys.Fs.write_atomic("$dir/library.json", std.bytes.of_str(raw)) catch {
+        _ => fail Problem { message: "Could not save plugin changes. Check the permissions on $dir." }
+    }
+}
+
+fn check_import(plugins: Vec<Plugin>, p: Plugin) fails { Problem } {
+    if p.id == "runbox" || p.id == "mail" {
+        fail Problem { message: "That ID is reserved for a dedicated mail server." }
+    }
+    for existing in plugins {
+        if existing.id == p.id { fail Problem { message: "Plugin ‘${p.id}’ is already installed." } }
+    }
+}
+
+fn Library.append_imports(lib: Library, dir: str, mut plugins: Vec<Plugin>) -> str needs { std.sys.Fs } {
+    let warning = ""
+    for item in lib.approved {
+        let parts = item.split(" ")
+        if parts.len() != 2 || parts[0].is_empty() || !valid_chars(parts[0], "abcdefghijklmnopqrstuvwxyz0123456789_") {
+            warning = "Invalid entry in library.json."
+            continue
+        }
+        let name = "${parts[0]}.json"
+        try {
+            let p = load_plugin("$dir/plugins", name, "\n$item\n")?
+            check_import(plugins, p)?
+            plugins.push(move p)
+        } catch {
+            Problem { .. } => { warning = "Skipped $name. Check the definition and approved host in ~/.blood-bridge." }
+        }
+    }
+    warning
+}
+
+fn Library.forget(mut lib: Library, id: str) {
+    for i in 0..lib.approved.len() {
+        if lib.approved[i].starts_with("$id ") {
+            let _ = lib.approved.remove(i) ?? return
+            return
+        }
+    }
+}
+
+fn Library.install(mut lib: Library, dir: str, p: Plugin, raw: str) needs { std.sys.Fs } fails { Problem } {
+    let path = "$dir/plugins/${p.id}.json"
+    std.sys.Fs.make_dir_all("$dir/plugins") catch { _ => fail Problem { message: "Cannot create $dir/plugins." } }
+    // Uninstall keeps the source. Reusing a filename is safe only for identical content.
+    if std.sys.Fs.exists(path) ?? true {
+        if read_definition(path, "${p.id}.json")? != raw {
+            fail Problem { message: "A different file already exists at $path. Choose another ID." }
+        }
+    } else {
+        let .Ok(fd) = move (try std.sys.Fs.open(path, .CreateNew)) else { fail Problem { message: "Cannot create $path." } }
+        let written = try std.sys.Fs.write_all(fd, std.bytes.of_str(raw))
+        let closed = try std.sys.Fs.close(move fd)
+        if written is .Err(_) || closed is .Err(_) {
+            std.sys.Fs.remove(path) catch { _ => fail Problem { message: "Check the incomplete file at $path." } }
+            fail Problem { message: "Cannot write $path." }
+        }
+    }
+    lib.forget(p.id)
+    lib.approved.push("${p.id} ${p.host}")
+    lib.enable(p.id)
+    lib.save(dir)?
+}
+
+fn Library.enable(mut lib: Library, id: str) {
+    for i in 0..lib.disabled.len() {
+        if lib.disabled[i] == id {
+            let _ = lib.disabled.remove(i) ?? return
+            return
+        }
+    }
+}
+
+fn Library.enabled(lib: Library, plugins: Vec<Plugin>) -> Vec<Plugin> {
+    let active: Vec<Plugin> = []
+    for p in plugins { if !lib.disabled.contains(p.id) { active.push(p.clone()) } }
+    active
+}

@@ -1,0 +1,157 @@
+namespace bridge
+
+const BASE: u32 = 0x101218
+const RAIL: u32 = 0x161820
+const LINE: u32 = 0x303340
+const CARD: u32 = 0x1B1E28
+const PINK: u32 = 0xFF92A2
+const WHITE: u32 = 0xF6F6FC
+const GREY: u32 = 0xB0B7C9
+const MINT: u32 = 0x73E4C5
+
+@derive(Copy, Eq)
+enum Action { None, Login(u64), Revoke(u64), Grant, Cancel, Refresh }
+
+struct Screen {
+    rows: Vec<Status> = []
+    action: Action = .None
+    client: str = ""
+    id: str = ""
+    note: str = ""
+    picture: ui.ImageId = ui.ImageId.none()
+    ready: bool = false
+}
+
+fn pressed(mut s: Screen, move msg: Action, move cmds: ui.Cmds<Action>) -> ui.Cmds<Action> {
+    s.action = msg
+    move cmds
+}
+
+fn ink(rgb: u32) -> ui.Color { ui.Color.from_rgb(rgb, 1.0) }
+
+fn tile<M>(mut v: ui.View<M>, rgb: u32, radius: f32 = 12.0) -> ui.StyleId {
+    v.style(ui.Style { bg: .Some(ink(rgb)), radius })
+}
+
+fn label<M>(mut v: ui.View<M>, value: str, size: f32, rgb: u32 = WHITE, face: u8 = ui.FACE_MEDIUM) {
+    let st = v.style(ui.Style { color: .Some(ink(rgb)), font: ui.Font.sized(size, face) })
+    v.label_styled(value, st)
+}
+
+fn button<M: std.Clone>(mut v: ui.View<M>, title: str, a: M, hot: bool = false) {
+    let st = v.style(ui.Style {
+        bg: .Some(ink(if hot { PINK } else { 0x303645 }))
+        hover_bg: .Some(ink(if hot { 0xFFACB9 } else { 0x41485B })), radius: 8.0
+    })
+    v.row(title, ui.Box { h: .Fixed(36.0), w: .Hug, style: st, align: .Center, pad: ui.Insets.xy(15.0, 0.0) }) { mut v =>
+        v.on_click(a.clone())
+        v.describe_click_label(title)
+        label(mut v, title, 14.0, if hot { BASE } else { WHITE }, ui.FACE_SEMIBOLD)
+    }
+}
+
+fn draw_panel(s: Screen, mut v: ui.View<Action>) {
+    let bg = tile(mut v, BASE, 0.0)
+    v.col("root", ui.Box { w: .Fill, h: .Fill, style: bg, gap: 16.0, pad: ui.Insets.all(32.0) }) { mut v =>
+        v.row("brand", ui.Box { align: .Center, h: .Fixed(36.0), gap: 10.0 }) { mut v =>
+            label(mut v, "Sessions", 26.0, WHITE, ui.FACE_BOLD)
+            v.rect("spring", ui.Box { w: .Fill })
+            button(mut v, "Refresh", .Refresh)
+        }
+        label(mut v, "Runbox 6   ·   Each local MCP client has its own sign-in.", 14.0, GREY)
+        let card = tile(mut v, CARD)
+        v.scroll("sessions", ui.Box { h: .Fill }) { mut v =>
+            v.col("list", ui.Box { gap: 10.0 }) { mut v =>
+                if s.rows.is_empty() {
+                    v.col("empty", ui.Box { pad: ui.Insets.all(22.0), gap: 10.0, style: card }) { mut v =>
+                        label(mut v, "No clients connected", 17.0, WHITE, ui.FACE_SEMIBOLD)
+                        label(mut v, "Clients appear here when they start the Runbox MCP server.", 14.0, GREY)
+                        label(mut v, "bridge runbox", 13.0, MINT, ui.FACE_MONO)
+                    }
+                }
+                for i in 0..s.rows.len() {
+                    let row = s.rows[i]
+                    v.row(row.id, ui.Box { h: .Fixed(82.0), align: .Center, gap: 16.0, style: card, pad: ui.Insets.xy(18.0, 0.0) }) { mut v =>
+                        v.col("name", ui.Box { w: .Fill, gap: 5.0 }) { mut v =>
+                            label(mut v, clipped(row.client, 24), 16.0, WHITE, ui.FACE_SEMIBOLD)
+                            label(mut v, row.id, 12.0, GREY, ui.FACE_MONO)
+                        }
+                        let active = row.state == "Connected"
+                        label(mut v, row.state, 14.0, if active { MINT } else { GREY })
+                        if active || row.state == "Signing in" {
+                            button(mut v, if active { "Revoke" } else { "Cancel" }, .Revoke(i))
+                        } else { button(mut v, "Sign in", .Login(i), true) }
+                    }
+                }
+            }
+        }
+        if s.note != "" { label(mut v, s.note, 13.0, PINK) }
+        label(mut v, "Revoke ends access for one client and clears its local session.", 13.0, GREY)
+    }
+}
+
+fn manage_session(dir: str, mut s: Screen) needs { std.sys.Unix, std.sys.Poll, std.sys.Net } {
+    s.note = ""
+    let index = match s.action { .Login(i) | .Revoke(i) => i, _ => s.rows.len() }
+    if index < s.rows.len() {
+        let action = if s.action == .Login(index) { "l" } else { "r" }
+        if (try request_status(dir, s.rows[index].id, action)) is .Err(_) {
+            s.note = "Could not reach this client. Refresh and try again."
+        }
+    }
+    s.action = .None
+}
+
+fn panel(dir: str) needs { ui.WindowHost, std.sys.Fs, std.sys.Unix, std.sys.Poll, std.sys.Net, std.sys.Clock } fails { Problem } {
+    let sh = ui.Window.open(660.0, 480.0, "Blood Bridge", .Dark, .Standard { min_w_pt: 600.0, min_h_pt: 380.0 })
+    if !sh.is_open() { fail Problem { message: "Blood UI could not open the session panel" } }
+    defer sh.close()
+    let scene = ui.Scene.new<Action>(660.0, 480.0)
+    defer scene.close()
+    let s = Screen {}
+    let refresh = 0u64
+    let events = [ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 }; 64]
+    loop {
+        if std.sys.Clock.now() >= refresh {
+            s.rows = all_sessions(dir)
+            refresh = std.sys.Clock.now() + 1_000_000_000
+            scene.invalidate()
+        }
+        let kind = scene.step_host_with(s, mut sh, draw_panel)
+        if !(kind is .Idle) || sh.has_pending_submit() { let _ = sh.present(mut scene, kind, false) }
+        if !sh.poll_inputs_with(80, mut events, mut scene, mut s, ui.OutlineText {}, draw_panel, pressed) { break }
+        if s.action == .None { continue }
+        manage_session(dir, mut s)
+        refresh = 0
+    }
+}
+
+fn draw_viewer(s: Screen, mut v: ui.View<Action>) {
+    let bg = tile(mut v, BASE, 0.0)
+    v.col("root", ui.Box { h: .Fill, style: bg, align: .Center }) { mut v =>
+        v.row("bar", ui.Box { w: .Fixed(960.0), h: .Fixed(52.0), gap: 14.0, align: .Center, pad: ui.Insets.xy(16.0, 0.0) }) { mut v =>
+            v.rect("window-controls", ui.Box { w: .Fixed(56.0) })
+            label(mut v, "Blood Bridge", 16.0, PINK, ui.FACE_BOLD)
+            label(mut v, "https://runbox.com", 14.0, WHITE, ui.FACE_MONO)
+            v.rect("spring", ui.Box { w: .Fill })
+            label(mut v, s.client, 14.0, WHITE)
+            label(mut v, s.id, 12.0, GREY, ui.FACE_MONO)
+        }
+        if s.picture.is_none() { v.rect("loading", ui.Box { w: .Fixed(960.0), h: .Fixed(540.0) }) }
+        else { v.image("page", ui.Size { w: 960.0, h: 540.0 }, s.picture) }
+        v.row("bottom", ui.Box { w: .Fixed(960.0), h: .Fixed(76.0), gap: 12.0, pad: ui.Insets.xy(16.0, 0.0), align: .Center }) { mut v =>
+            v.col("notice", ui.Box { w: .Fill, gap: 5.0 }) { mut v =>
+                label(mut v, if s.ready { "Allow this client to search and read your inbox?" } else { "Private sign-in   /   No access granted" }, 15.0, if s.ready { MINT } else { WHITE })
+                label(mut v, if s.ready { "Results may reach the client’s AI provider. Revoke in Blood Bridge." } else { s.note }, 13.0, GREY)
+            }
+            button(mut v, "Cancel", .Cancel)
+            if s.ready { button(mut v, "Allow read access", .Grant, true) }
+            else {
+                let disabled = tile(mut v, CARD, 8.0)
+                v.row("locked", ui.Box { h: .Fixed(36.0), w: .Hug, style: disabled, align: .Center, pad: ui.Insets.xy(15.0, 0.0) }) { mut v =>
+                    label(mut v, "Allow read access", 14.0, GREY, ui.FACE_SEMIBOLD)
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "id": "books",
+  "name": "Books to Scrape",
+  "coverage": "First catalogue page",
+  "examples": ["Light", "Shakespeare", "Sapiens"],
+  "host": "books.toscrape.com",
+  "search": {
+    "path": "/",
+    "parameter": "",
+    "rows": "article.product_pod",
+    "title": "h3 a",
+    "link": "h3 a",
+    "summary": ".price_color",
+    "empty_text": ""
+  },
+  "detail": {
+    "prefix": "/catalogue/",
+    "trailing_slash": false,
+    "title": ".product_main h1",
+    "body": "#product_description + p"
+  }
+}

@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "id": "bloodbuilds",
+  "name": "BloodBuilds",
+  "coverage": "Project directory search",
+  "examples": ["Browser", "Editor", "Game"],
+  "host": "bloodbuilds.com",
+  "max_html_bytes": 250000,
+  "search": {
+    "path": "/search",
+    "parameter": "q",
+    "rows": "main article.card, main .empty p",
+    "title": "h2 a",
+    "link": "h2 a",
+    "summary": ".tagline",
+    "empty_text": "Built something with Blood? List it here."
+  },
+  "detail": {
+    "prefix": "/tools/",
+    "trailing_slash": false,
+    "title": "article.tool h1 [data-bind=name]",
+    "body": "article.tool .desc"
+  }
+}

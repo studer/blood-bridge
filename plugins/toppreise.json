@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "id": "toppreise",
+  "name": "Toppreise",
+  "coverage": "Top 100 products",
+  "examples": ["PlayStation", "iPhone", "Samsung"],
+  "host": "www.toppreise.ch",
+  "max_html_bytes": 1000000,
+  "search": {
+    "path": "/top-products",
+    "parameter": "",
+    "rows": ".Plugin_TopProductsListFull a.Plugin_Product",
+    "title": ".product-name",
+    "link": "a.Plugin_Product",
+    "summary": ".product-price .priceContainer.shippingPrice",
+    "empty_text": ""
+  },
+  "detail": {
+    "prefix": "/price-comparison/",
+    "trailing_slash": false,
+    "title": "h1",
+    "body": ".f_productHeadPrice .price_information_product"
+  }
+}

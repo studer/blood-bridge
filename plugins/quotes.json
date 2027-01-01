@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "id": "quotes",
+  "name": "Quotes to Scrape",
+  "coverage": "First page of quotes",
+  "examples": ["Einstein", "Love", "Rowling"],
+  "host": "quotes.toscrape.com",
+  "search": {
+    "path": "/",
+    "parameter": "",
+    "rows": ".quote",
+    "title": ".text",
+    "link": "a",
+    "summary": ".author",
+    "empty_text": ""
+  },
+  "detail": {
+    "prefix": "/author/",
+    "trailing_slash": true,
+    "title": ".author-title",
+    "body": ".author-description"
+  }
+}

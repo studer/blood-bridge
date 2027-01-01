@@ -1,0 +1,152 @@
+namespace bridge
+
+@derive(Copy)
+enum Property { Id, Name, Host, Coverage, Examples, Limit, Path, Parameter, Empty, Rows, Title, Link, Summary, Prefix, Heading, Body, Section, Marker, Description }
+
+struct Draft {
+    catalogue: bool = false
+    md: Markdown = Markdown { path: "/llms-full.txt", section: "## All entries", heading: "####", summary: "- Description:" }
+    examples: str = ""
+    limit: str = "100000"
+    p: Plugin = Plugin {
+        version: 1, id: "", host: "",
+        search: Search { path: "/", parameter: "", empty_text: "", rows: "", title: "", link: "", summary: "" },
+        detail: Detail { prefix: "/", title: "", body: "", trailing_slash: false }
+    }
+}
+
+fn Draft.update(mut d: Draft, field: Property, text: str) {
+    match field {
+        .Id => { d.p.id = text.clone() }
+        .Name => { d.p.name = text.clone() }
+        .Host => { d.p.host = text.clone() }
+        .Coverage => { d.p.coverage = text.clone() }
+        .Examples => { d.examples = text.clone() }
+        .Limit => { d.limit = text.clone() }
+        .Path => { if d.catalogue { d.md.path = text.clone() } else { d.p.search.path = text.clone() } }
+        .Section => { d.md.section = text.clone() }
+        .Marker => { d.md.heading = text.clone() }
+        .Description => { d.md.summary = text.clone() }
+        .Parameter => { d.p.search.parameter = text.clone() }
+        .Empty => { d.p.search.empty_text = text.clone() }
+        .Rows => { d.p.search.rows = text.clone() }
+        .Title => { d.p.search.title = text.clone() }
+        .Link => { d.p.search.link = text.clone() }
+        .Summary => { d.p.search.summary = text.clone() }
+        .Prefix => { d.p.detail.prefix = text.clone() }
+        .Heading => { d.p.detail.title = text.clone() }
+        .Body => { d.p.detail.body = text.clone() }
+    }
+}
+
+fn Draft.definition(d: Draft) -> str fails { Problem } {
+    let p = d.p.clone()
+    if p.id.trim() == "" { fail Problem { message: "Choose a unique plugin ID, such as book_search." } }
+    if p.host.trim() == "" { fail Problem { message: "Enter a public hostname without https:// or a path." } }
+    p.max_html_bytes = std.num.parse_u64(d.limit) ?? 0
+    p.examples.clear()
+    for part in d.examples.split(",") {
+        if part.trim() != "" { p.examples.push(part.trim().clone()) }
+    }
+    if d.catalogue {
+        p.markdown = .Some(d.md.clone())
+        return encode_definition(p)?
+    }
+    p.markdown = .None
+    if p.search.parameter != "" && p.search.empty_text.trim() == "" {
+        fail Problem { message: "Enter the website’s no-results text or clear the query parameter to filter locally." }
+    }
+    if p.search.rows == "" || p.search.title == "" || p.search.summary == "" || p.search.link == "" {
+        fail Problem { message: "Complete the result row, title, summary and link selectors." }
+    }
+    if p.detail.title == "" || p.detail.body == "" { fail Problem { message: "Enter the detail heading and body selectors." } }
+    encode_definition(p)?
+}
+
+fn input_style(mut v: ui.View<Change>, empty: bool) -> ui.FieldSpec {
+    let st = v.style(ui.Style {
+        bg: .Some(ink(CARD)), color: .Some(ink(if empty { 0x919BB0 } else { WHITE })), caret_ink: .Some(ink(PINK)),
+        font: ui.Font.sized(14.0, ui.FACE_REGULAR)
+    })
+    ui.FieldSpec { style: st, h: .Fixed(34.0) }
+}
+
+priv fn entry(mut v: ui.View<Change>, field: Property, caption: str, value: str, hint: str) {
+    v.col(caption, ui.Box { gap: 6.0, w: .Fill }) { mut v =>
+        label(mut v, caption, 13.0, GREY, ui.FACE_SEMIBOLD)
+        v.row("box", ui.Box { pad: ui.Insets.xy(10.0, 3.0), style: tile(mut v, CARD, 8.0) }) { mut v =>
+            v.field("value", "e.g. $hint", value, input_style(mut v, value == "")) { move t => .Edit(field, move t) }
+        }
+    }
+}
+
+fn draw_form(d: Draft, mut v: ui.View<Change>) {
+    let p = d.p
+    v.scroll("form", ui.Box { h: .Fill }) { mut v =>
+        v.col("fields", ui.Box { gap: 14.0, pad: ui.Insets.xy(0.0, 6.0) }) { mut v =>
+            v.row("format", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                label(mut v, "01    Website", 16.0, MINT, ui.FACE_BOLD)
+                v.space()
+                button(mut v, "HTML or JSON", .Format(false), !d.catalogue)
+                button(mut v, "Markdown catalogue", .Format(true), d.catalogue)
+            }
+            v.row("identity", ui.Box { gap: 14.0 }) { mut v =>
+                entry(mut v, .Id, "Plugin ID", p.id, "books_ch")
+                entry(mut v, .Name, "Display name (optional)", p.name, "Swiss books")
+            }
+            v.row("site", ui.Box { gap: 14.0 }) { mut v =>
+                entry(mut v, .Host, "HTTPS hostname", p.host, "books.example.org")
+                if d.catalogue { entry(mut v, .Path, "Catalogue path", d.md.path, "/llms-full.txt") }
+                else { entry(mut v, .Path, "Search page path", p.search.path, "/catalogue/") }
+            }
+            v.row("display", ui.Box { gap: 14.0 }) { mut v =>
+                entry(mut v, .Coverage, "Coverage (optional)", p.coverage, "First catalogue page")
+                entry(mut v, .Examples, "Example queries (up to three)", d.examples, "Poetry, History, Travel")
+            }
+            if d.catalogue {
+                label(mut v, "02    Markdown entries", 16.0, MINT, ui.FACE_BOLD)
+                label(mut v, "Filter entries locally. Detail reads use the same file and never follow links.", 13.0, GREY)
+                v.row("section", ui.Box { gap: 14.0 }) { mut v =>
+                    entry(mut v, .Section, "Section heading", d.md.section, "## All entries")
+                    entry(mut v, .Marker, "Entry heading marker", d.md.heading, "####")
+                }
+                v.row("description", ui.Box { gap: 14.0 }) { mut v =>
+                    entry(mut v, .Description, "Summary line prefix", d.md.summary, "- Description:")
+                    entry(mut v, .Limit, "File limit in bytes (up to 1,000,000)", d.limit, "500000")
+                }
+                return
+            }
+            label(mut v, "02    Search results", 16.0, MINT, ui.FACE_BOLD)
+            label(mut v, "Leave the parameter blank to filter locally. Set it to send queries to the website.", 13.0, GREY)
+            v.row("mode", ui.Box { gap: 14.0 }) { mut v =>
+                entry(mut v, .Parameter, "Query parameter (optional)", p.search.parameter, "q")
+                entry(mut v, .Empty, "No-results text for website search", p.search.empty_text, "No results found")
+            }
+            label(mut v, "Use CSS selectors for HTML. For a JSON array enter [] as the row and use field names.", 13.0, GREY)
+            v.row("results", ui.Box { gap: 14.0 }) { mut v =>
+                entry(mut v, .Rows, "Result row", p.search.rows, "article.product")
+                entry(mut v, .Title, "Result title", p.search.title, if p.json_index() { "name" } else { "h3 a" })
+            }
+            v.row("links", ui.Box { gap: 14.0 }) { mut v =>
+                entry(mut v, .Link, if p.json_index() { "Link field" } else { "Link with href" }, p.search.link, if p.json_index() { "href" } else { "h3 a" })
+                entry(mut v, .Summary, "Summary", p.search.summary, if p.json_index() { "repo description" } else { ".price" })
+            }
+            label(mut v, "03    Detail pages", 16.0, MINT, ui.FACE_BOLD)
+            label(mut v, "Restrict links to a path on the same host. Use CSS selectors for the article.", 13.0, GREY)
+            v.row("detail", ui.Box { gap: 14.0 }) { mut v =>
+                entry(mut v, .Prefix, "Allowed path prefix", p.detail.prefix, "/books/")
+                entry(mut v, .Limit, if p.json_index() { "Index limit in bytes (up to 2,500,000)" } else { "Page limit in bytes (up to 1,000,000)" }, d.limit, "100000")
+            }
+            v.row("article", ui.Box { gap: 14.0 }) { mut v =>
+                entry(mut v, .Heading, "Page heading", p.detail.title, "h1")
+                entry(mut v, .Body, "Page body", p.detail.body, "article p")
+            }
+            v.row("options", ui.Box { align: .Center, gap: 12.0 }) { mut v =>
+                button(mut v, if p.detail.trailing_slash { "On" } else { "Off" }, .Slash, p.detail.trailing_slash)
+                label(mut v, "Append a missing trailing slash to detail links", 13.0, GREY)
+                v.space()
+                button(mut v, "Review plugin", .Review, true)
+            }
+        }
+    }
+}

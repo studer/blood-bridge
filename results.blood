@@ -1,0 +1,111 @@
+namespace bridge
+
+@derive(std.Json)
+struct Row { title: Option<str>, url: Option<str>, summary: Option<str> }
+@derive(std.Json)
+struct Page { items: Vec<Row>, first: Option<str> }
+@derive(std.Json)
+struct Article { title: Option<str>, body: Option<str> }
+
+@derive(std.Json)
+struct Hit { id: str, title: str, summary: str, url: str }
+@derive(std.Json)
+struct Results { items: Vec<Hit>, skipped: u64, limited: bool }
+@derive(std.Json)
+struct Document { title: str, body: str, url: str, truncated: bool }
+
+fn clipped(s: str, limit: u64) -> str {
+    if s.len() <= limit { return s.clone() }
+    s[0..s.floor_char_boundary(limit)].clone()
+}
+
+fn invalid_layout(p: Plugin, page: str) -> Problem {
+    Problem { message: "${p.id}: unexpected $page layout. Check selectors and link scope." }
+}
+
+fn filter_results(p: Plugin, page: Page, query: str, generation: u64) -> Results fails { Problem } {
+    let hits: Vec<Hit> = []
+    let skipped = 0u64
+    let needle = std.text.ascii_lower_str(query)
+    for row in page.items {
+        let .Some(title) = row.title else { skipped += 1; continue }
+        let .Some(href) = row.url else { skipped += 1; continue }
+        let url = if p.detail.trailing_slash && !href.ends_with("/") { "$href/" } else { href.clone() }
+        if title.trim() == "" || !permitted(p, url) { skipped += 1; continue }
+        let summary = match row.summary { .Some(s) => clipped(s.trim(), 500), .None => "" }
+        if p.search.parameter == "" && !std.text.ascii_lower_str("$title $summary").contains(needle) {
+            continue
+        }
+        if hits.len() == 10 { return Results { items: move hits, skipped, limited: true } }
+        hits.push(Hit {
+            id: "${p.id}-$generation-${hits.len()}", title: clipped(title.trim(), 240),
+            summary, url
+        })
+    }
+    if page.items.len() == skipped && !(p.json_index() && page.items.is_empty()) {
+        if page.first is .Some(first) && page.items.len() == 1 &&
+            p.search.empty_text != "" && first.trim() == p.search.empty_text {
+            return Results { items: [], skipped: 0, limited: false }
+        }
+        fail invalid_layout(p, "search")
+    }
+    Results { items: move hits, skipped, limited: false }
+}
+
+fn search(config: Config, mut site: Site, query: str, fresh: bool) -> Results
+    needs { std.sys.Unix, std.sys.Poll, std.sys.Net, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Problem } {
+    if query.trim() == "" || query.len() > 200 { fail Problem { message: "Expected 1–200 bytes of query text" } }
+    if fresh { site.reset() }
+    let url = search_url(site.plugin, query.trim())
+    let results = if site.plugin.markdown is .Some(spec) {
+        let m = spec.clone()
+        let data = read_page(config, mut site, url, "search")?
+        catalogue_results(mut site, m, data, query.trim(), url)?
+    } else {
+        let page = if site.plugin.json_index() {
+            let data = read_page(config, mut site, url, "search")?
+            index_page(site.plugin, data)?
+        } else {
+            let raw = extract(config, mut site, url, "search")?
+            let .Ok(page) = try std.json.decode<Page>(raw) else { fail invalid_layout(site.plugin, "search") }
+            page
+        }
+        filter_results(site.plugin, page, query.trim(), site.generation + 1)?
+    }
+    if config.interactive {
+        for hit in mut results.items { hit.id = "${site.approval}-${hit.id}" }
+    }
+    site.used = std.sys.Clock.now()
+    site.generation += 1
+    site.last = results.items.clone()
+    results
+}
+
+fn get_detail(config: Config, mut site: Site, id: str) -> Document
+    needs { std.sys.Unix, std.sys.Poll, std.sys.Net, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Problem } {
+    for i in 0..site.last.len() {
+        if id != site.last[i].id { continue }
+        if site.plugin.markdown is .Some(_) {
+            if i >= site.entries.len() { break }
+            site.used = std.sys.Clock.now()
+            return site.entries[i].clone()
+        }
+        if !permitted(site.plugin, site.last[i].url) { continue }
+        let url = site.last[i].url.clone()
+        let raw = extract(config, mut site, url, "detail")?
+        site.used = std.sys.Clock.now()
+        let .Ok(article) = try std.json.decode<Article>(raw) else { fail invalid_layout(site.plugin, "detail") }
+        let .Some(title) = article.title else { fail invalid_layout(site.plugin, "detail") }
+        let .Some(body) = article.body else { fail invalid_layout(site.plugin, "detail") }
+        if title.trim() == "" || body.trim() == "" { fail invalid_layout(site.plugin, "detail") }
+        return Document {
+            title: clipped(title.trim(), 240), body: clipped(body.trim(), 5000),
+            url, truncated: body.trim().len() > 5000
+        }
+    }
+    fail Problem { message: "Use an id from the latest successful search for this site in this session" }
+}
+
+test "clip at character boundaries" {
+    assert clipped("abé!", 3) == "ab"
+}

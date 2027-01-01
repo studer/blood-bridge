@@ -1,0 +1,129 @@
+namespace bridge
+
+const IDLE_NS: u64 = 1_800_000_000_000
+
+// One owner for the result IDs and browser state of an approved plugin.
+struct Site {
+    plugin: Plugin
+    generation: u64 = 0
+    last: Vec<Hit> = []
+    entries: Vec<Document> = []
+    used: u64 = 0
+    token: str = ""
+    approval: str = ""
+    contexts: Vec<Context>
+    extractors: Vec<Context>
+}
+
+fn Site.new(move plugin: Plugin) -> Site {
+    Site { plugin: move plugin, contexts: Vec.new_linear<Context>(), extractors: Vec.new_linear<Context>() }
+}
+
+fn Site.close(move site: Site) needs { std.sys.Process } {
+    let Site { contexts, extractors, .. } = move site
+    Vec.drain_with(move extractors, { move ctx => ctx.close() })
+    Vec.drain_with(move contexts, { move ctx => ctx.close() })
+}
+
+fn Site.reset(mut site: Site) needs { std.sys.Process } {
+    if move (try site.contexts.pop_linear()) is .Ok(ctx) { ctx.close() }
+    site.close_extractor()
+    site.last.clear()
+    site.entries.clear()
+    site.token = ""
+    site.approval = ""
+    // Keep generation monotonic so a stale ID can never name the next result.
+    site.used = 0
+}
+
+fn Site.expire(mut site: Site, now: u64) needs { std.sys.Process } {
+    if site.used != 0 && now.saturating_sub(site.used) >= IDLE_NS {
+        site.reset()
+    }
+}
+
+fn Site.open(mut site: Site, config: Config, origin: str)
+    needs { std.sys.Process, std.sys.Clock } fails { Problem } {
+    if config.offline { fail Problem { message: "Offline sessions cannot open a browser context" } }
+    if site.contexts.is_empty_linear() {
+        let ctx = Context.open(config, .Some(origin.clone()))?
+        site.contexts.push_linear(move ctx)
+    }
+    site.used = std.sys.Clock.now()
+}
+
+fn Site.fetch(mut site: Site, config: Config, url: str, detail: bool) -> str
+    needs { std.sys.Unix, std.sys.Poll, std.sys.Net, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Problem } {
+    if !url.starts_with("https://${site.plugin.host}/") {
+        fail Problem { message: "URL outside site session" }
+    }
+    if config.interactive && (site.approval == "" || site.contexts.is_empty_linear()) {
+        fail consent_required()
+    }
+    let script = std.sys.Fs.read_text("${config.root}/fetch.js") ?? ""
+    if script.is_empty() || script.len() > 8192 { fail Problem { message: "Missing or oversized fetch.js" } }
+    errdefer site.reset()
+    let origin = site.authorize(config, detail)?
+    site.open(config, origin)?
+    let path = url[8 + site.plugin.host.len()..]
+    let target = std.json.encode("$origin$path")
+    if config.interactive && detail && !valid_message(url) { fail consent_required() }
+    let expression = "history.replaceState(null, '', $target);\n((bridgeGrant, bridgeLimit) => $script\n)(${std.json.encode(site.token)},${site.plugin.response_limit(detail)})"
+    let html = site.contexts[0].evaluate(expression)?
+    if config.interactive && site.approval == "" { fail consent_required() }
+    html
+}
+
+struct SessionManager {
+    sites: Vec<Site>
+}
+
+fn SessionManager.close(move manager: SessionManager) needs { std.sys.Process } {
+    let SessionManager { sites } = move manager
+    Vec.drain_with(move sites, { move site => site.close() })
+}
+
+fn SessionManager.expire(mut manager: SessionManager) needs { std.sys.Process, std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    for i in 0..manager.sites.len_linear() { manager.sites[i].expire(now) }
+}
+
+test "two plugins on one origin isolate browser state, reset, faults and expiry" {
+    provide { std.sys.Host } {
+        let config = Config { root: ".", offline: false }
+        let plugin = Plugin {
+            version: 1, id: "one", host: "test.example",
+            search: Search { path: "/", parameter: "", rows: "li", title: "a", link: "a", summary: "p", empty_text: "" },
+            detail: Detail { prefix: "/", trailing_slash: false, title: "h1", body: "p" }
+        }
+        let a = Site.new(plugin.clone())
+        defer a.close()
+        plugin.id = "two"
+        let b = Site.new(move plugin)
+        defer b.close()
+        assert (try a.fetch(config, "https://test.example.invalid/", false)) is .Err(_)
+        assert a.contexts.is_empty_linear()
+        a.open(config, "https://test.example")?
+        b.open(config, "https://test.example")?
+        let read = "JSON.stringify([location.origin, document.cookie, localStorage.getItem('key')])"
+        let empty = r#"["https://test.example","",null]"#
+        assert a.contexts[0].evaluate("document.cookie = 'a=one'; localStorage.key = 'first'; 'done'")? == "done"
+        assert b.contexts[0].evaluate(read)? == empty
+        assert b.contexts[0].evaluate("document.cookie = 'b=two'; 'done'")? == "done"
+        a.open(config, "https://test.example")?
+        assert a.contexts.len_linear() == 1
+        assert a.contexts[0].evaluate(read)? == r#"["https://test.example","a=one","first"]"#
+        a.reset()
+        a.open(config, "https://test.example")?
+        assert a.contexts[0].evaluate(read)? == empty
+        a.contexts[0].child.close_stdin()
+        assert (try a.fetch(config, "https://test.example/", false)) is .Err(_)
+        assert a.contexts.is_empty_linear()
+        b.generation = 1
+        b.last.push(Hit { id: "two-1-0", url: "https://test.example/", title: "test", summary: "" })
+        b.expire(b.used + IDLE_NS - 1)
+        assert b.contexts[0].evaluate(read)? == r#"["https://test.example","b=two",null]"#
+        b.expire(b.used + IDLE_NS)
+        assert b.contexts.is_empty_linear() && b.last.is_empty() && b.generation == 1
+    }
+}
