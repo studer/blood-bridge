@@ -2,6 +2,8 @@
 
 <img src="docs/bridge.svg" alt="Blood Bridge" width="100%">
 
+[![Written in Blood](https://awesome-blood.com/badges/written-in-blood-dark.svg)](https://github.com/awesome-blood/awesome-blood)
+
 **Give an AI assistant two tools for each site you choose. Search the site and read a result.**
 
 [Quick start](#quick-start) · [Connect an MCP client](#connect-an-mcp-client) · [Desktop](#desktop) · [Write a plugin](PLUGINS.md) · [Scope and trust](#scope-and-trust) · [MIT licence](#licence)
